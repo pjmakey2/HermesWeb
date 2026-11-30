@@ -215,6 +215,7 @@ app.use('/vendor/xterm', express.static(path.join(__dirname, 'node_modules/@xter
 app.use('/vendor/addon-fit', express.static(path.join(__dirname, 'node_modules/@xterm/addon-fit')));
 app.use('/vendor/marked', express.static(path.join(__dirname, 'node_modules/marked/lib')));
 app.use('/vendor/dompurify', express.static(path.join(__dirname, 'node_modules/dompurify/dist')));
+app.use('/vendor/fonts', express.static(path.join(__dirname, 'node_modules/@fontsource'), { maxAge: '30d' }));
 app.use('/vendor/addon-web-links', express.static(path.join(__dirname, 'node_modules/@xterm/addon-web-links')));
 
 const HOST_LABEL = process.env.HERMES_HOST_LABEL || hostname();

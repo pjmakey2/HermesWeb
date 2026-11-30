@@ -1,3 +1,4 @@
+import * as termfont from '/termfont.js';
 // Herramientas de HermesWeb: barra de teclas para Claude, pantalla completa, cambios (git),
 // uso y costo, ajustes (instalar app, avisos, respaldos) y otras máquinas.
 const $ = s => document.querySelector(s);
@@ -209,6 +210,7 @@ let installPrompt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches;
 
+let fontListening = false;   // un solo oyente aunque Ajustes se abra muchas veces
 export async function openSettings() {
   const dlg = $('#dlg-settings');
   if (!dlg.open) dlg.showModal();
@@ -217,7 +219,28 @@ export async function openSettings() {
   try { s = await api('/api/settings'); } catch (e) { body.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
   const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  const f = termfont.get();
   body.innerHTML = `
+    <section><h3>Terminal</h3>
+      <div class="font-row">
+        <select id="st-font">${termfont.FONTS.map(x => `<option value="${x.id}"${x.id === f.font ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+        <input id="st-font-custom" placeholder="Nombre de la fuente (p. ej. Hack, Iosevka)" value="${esc(f.custom)}"${f.font === 'custom' ? '' : ' hidden'}>
+      </div>
+      <div class="row-actions">
+        <button id="st-size-down" title="Achicar (Alt+-)">A−</button>
+        <span id="st-size" class="mono">${f.size}px</span>
+        <button id="st-size-up" title="Agrandar (Alt+=)">A+</button>
+        <button id="st-size-reset" title="Volver al tamaño por defecto (Alt+0)">Restablecer</button>
+      </div>
+      <div class="row-actions">
+        <label class="inline">Tamaño por defecto
+          <input id="st-base" type="number" min="${termfont.MIN}" max="${termfont.MAX}" step="1" value="${f.base}"> px</label>
+        <button id="st-base-cur" title="Usar como tamaño por defecto el que tienes ahora">Usar el actual</button>
+      </div>
+      <pre id="st-font-preview" class="font-preview">claude --resume  {} [] () =&gt; != 0O 1lI | ñ á ✓ ─│</pre>
+      <p id="st-font-note" class="muted small"></p>
+      <p class="muted small">Se guarda en este equipo: el teléfono y la laptop pueden tener cada uno el suyo. Atajos: <kbd>Alt</kbd>+<kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd> o <kbd>Ctrl</kbd>+rueda sobre la terminal.</p>
+    </section>
     <section><h3>App</h3>
       <p>${standalone() ? '✓ Estás usando HermesWeb instalada como app.' : installPrompt ? 'Instálala como app: ventana propia, sin barra del navegador.' :
         window.isSecureContext ? 'Para instalarla: menú del navegador → <b>Instalar HermesWeb</b> (o el ícono ⊕ en la barra de direcciones).' :
@@ -244,6 +267,28 @@ export async function openSettings() {
     </section>
     ${s.peers.length ? `<section><h3>Otras máquinas</h3><p>${s.peers.map(p => `<a class="peer" href="${esc(p.url)}">${esc(p.name)} ↗</a>`).join(' ')}</p></section>` : ''}
     <p class="muted small">HermesWeb ${esc(s.version)} · ${esc(s.host)}${s.docker ? ' · Docker' : ''}</p>`;
+  const preview = () => {
+    const g = termfont.get();
+    $('#st-font-preview').style.fontFamily = termfont.family(g);
+    $('#st-font-preview').style.fontSize = g.size + 'px';
+    $('#st-size').textContent = g.size + 'px';
+    if (document.activeElement !== $('#st-base')) $('#st-base').value = g.base;
+    $('#st-base-cur').disabled = g.size === g.base;
+    $('#st-font-custom').hidden = g.font !== 'custom';
+    $('#st-font-note').textContent = g.font === 'custom' && g.custom && !termfont.installed(g.custom)
+      ? `«${g.custom}» no parece estar instalada en este equipo: se usa la monoespaciada del sistema.` : '';
+  };
+  preview();
+  if (!fontListening) { fontListening = true; document.addEventListener('hermes:font', () => { if (dlg.open) preview(); }); }
+  $('#st-font').onchange = async e => { await termfont.set({ font: e.target.value }); preview(); if (e.target.value === 'custom') $('#st-font-custom').focus(); };
+  let typing;
+  $('#st-font-custom').oninput = e => { clearTimeout(typing); typing = setTimeout(async () => { await termfont.set({ custom: e.target.value.trim() }); preview(); }, 400); };
+  $('#st-size-down').onclick = async () => { await termfont.set({ size: termfont.get().size - 1 }); preview(); };
+  $('#st-size-up').onclick = async () => { await termfont.set({ size: termfont.get().size + 1 }); preview(); };
+  $('#st-size-reset').onclick = async () => { await termfont.set({ size: termfont.get().base }); preview(); };
+  // el tamaño por defecto se aplica también ahora (y es al que vuelven Alt+0 y Restablecer)
+  $('#st-base').onchange = async e => { const n = termfont.clamp(e.target.value); e.target.value = n; await termfont.set({ base: n, size: n }); preview(); };
+  $('#st-base-cur').onclick = async () => { await termfont.set({ base: termfont.get().size }); preview(); ctx.toast(`Tamaño por defecto: ${termfont.get().base}px`); };
   $('#st-install')?.addEventListener('click', async () => { await installPrompt.prompt(); installPrompt = null; openSettings(); });
   $('#st-full').onclick = async () => { dlg.close(); await toggleFullscreen(); };
   $('#st-perm')?.addEventListener('click', async () => { await Notification.requestPermission(); openSettings(); });

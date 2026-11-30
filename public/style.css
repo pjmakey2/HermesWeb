@@ -504,3 +504,11 @@ dialog.launcher #ln-q:focus { border: none; }
   #ln-list { grid-template-columns: 1fr; max-height: 60vh; }
   .ln-help { display: none; }
 }
+
+/* ajustes: fuente de la terminal */
+.font-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.font-row select, .font-row input { flex: 1; min-width: 180px; }
+#st-size { min-width: 44px; text-align: center; }
+.font-preview { background: #000; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 10px 0 4px; overflow-x: auto; white-space: pre; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; margin: 0; font-size: 13px; color: var(--text); }
+label.inline input { width: 64px; }

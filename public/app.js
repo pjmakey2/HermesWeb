@@ -4,6 +4,7 @@ import { WebLinksAddon } from '/vendor/addon-web-links/lib/addon-web-links.mjs';
 import * as saved from '/saved.js';
 import * as tools from '/tools.js';
 import * as launcher from '/launcher.js';
+import * as termfont from '/termfont.js';
 
 const $ = s => document.querySelector(s);
 const terms = new Map();     // name -> { term, fit, el, ws, retry, closedByUs }
@@ -408,8 +409,7 @@ function makeTerm(name, parent) {
   el.className = 'term';
   parent.appendChild(el);   // abrir xterm en un contenedor visible (necesita medir la fuente)
   const term = new Terminal({
-    fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, "DejaVu Sans Mono", monospace',
-    fontSize: 14, cursorBlink: true, theme: THEME, scrollback: 2000, allowProposedApi: true,
+    ...termfont.options(), cursorBlink: true, theme: THEME, scrollback: 2000, allowProposedApi: true,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -524,6 +524,11 @@ function handleShortcut(e) {
   }
   if (view === 'saved' && !e.altKey && !e.ctrlKey && !e.metaKey && saved.onKey(e)) return true;
   if (!e.altKey || e.ctrlKey || e.metaKey) return false;
+  // tamaño de la letra de las terminales: Alt+= / Alt+- / Alt+0
+  // (por carácter y por tecla: en el teclado español "+" y "-" están en otro lugar que en el inglés)
+  if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') { e.preventDefault(); termfont.zoom(+1); return true; }
+  if (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract') { e.preventDefault(); termfont.zoom(-1); return true; }
+  if ((e.key === '0' || e.code === 'Numpad0') && !e.shiftKey) { e.preventDefault(); termfont.zoom(0); return true; }
   if (e.code === 'KeyJ') { e.preventDefault(); launcher.open(e.shiftKey ? 'saved' : 'terms'); return true; }
   if (e.code === 'KeyG' && !e.shiftKey) { e.preventDefault(); setView(view === 'terms' ? 'saved' : 'terms'); return true; }
   if (view === 'saved' && e.code === 'KeyN' && !e.shiftKey) { e.preventDefault(); saved.openForm(); return true; }
@@ -779,7 +784,19 @@ launcher.init({
   },
 });
 
+// Ctrl+rueda (o pellizco en el touchpad) sobre las terminales: zoom de la letra
+$('#terminals').addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault(); e.stopPropagation();
+  termfont.zoom(e.deltaY < 0 ? +1 : -1);
+}, { passive: false, capture: true });
+
 // ---------- arranque ----------
+await termfont.init({
+  terms: () => [...terms.values()],
+  refit: () => requestAnimationFrame(() => { paneEls.forEach((_, i) => fitPane(i)); placeSplitters(); }),
+  toast: (m, err, ms) => toast(m, err, ms),
+});
 buildGrid();
 await refresh();
 const fromHash = decodeURIComponent(location.hash.slice(1));
