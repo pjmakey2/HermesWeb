@@ -670,8 +670,22 @@ $('#btn-copy').onclick = () => {
   setTimeout(() => ($('#btn-copy').textContent = 'hcw a'), 1200);
 };
 
-// ---------- imágenes: botón, Ctrl+V y arrastrar ----------
-const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+// ---------- archivos: botón, Ctrl+V y arrastrar ----------
+// Imágenes, PDF, Word, Excel, audio (mp3, ogg…), etc. La lista exacta la decide el servidor.
+const UPLOAD_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic', 'pdf', 'docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods',
+  'pptx', 'odp', 'txt', 'md', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'html', 'sql', 'mp3', 'ogg', 'oga', 'opus', 'wav',
+  'm4a', 'aac', 'flac', 'webm', 'amr', 'mp4', 'mov', 'mkv', 'zip', 'tar', 'gz', 'tgz', '7z']);
+let MAX_UPLOAD_MB = 100;
+fetch('/api/upload-types').then(r => r.ok && r.json()).then(d => {
+  if (!d) return;
+  UPLOAD_EXT.clear(); d.ext.forEach(x => UPLOAD_EXT.add(x)); MAX_UPLOAD_MB = d.maxMb;
+  $('#file-input').accept = [...UPLOAD_EXT].map(x => '.' + x).join(',') + ',image/*,audio/*';
+}).catch(() => {});
+const PASTE_IMAGE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const extOf = f => (/\.([^.]+)$/.exec(f.name || '')?.[1] || '').toLowerCase();
+const allowed = f => UPLOAD_EXT.has(extOf(f)) || (!extOf(f) && PASTE_IMAGE.includes(f.type));
+const isImage = f => PASTE_IMAGE.includes(f.type) || /^(png|jpe?g|gif|webp)$/.test(extOf(f));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 let toastTimer;
 function toast(msg, isError = false, ms = 3500) {
   let el = $('#toast');
@@ -682,26 +696,33 @@ function toast(msg, isError = false, ms = 3500) {
   if (ms) toastTimer = setTimeout(() => (el.className = ''), ms);
 }
 
-async function uploadImages(files, session = current) {
-  const imgs = [...files].filter(f => IMAGE_TYPES.includes(f.type));
-  if (!session || !imgs.length) {
-    if (files.length) toast('Solo imágenes PNG, JPG, GIF o WebP', true);
+async function uploadFiles(files, session = current) {
+  files = [...files];
+  const ok = files.filter(allowed);
+  const bad = files.filter(f => !allowed(f));
+  if (!session || !ok.length) {
+    if (files.length) toast(`No se puede adjuntar ${bad.map(f => f.name || 'ese archivo').join(', ')}: tipo no permitido`, true, 6000);
     return;
   }
-  const skipped = files.length - imgs.length;
-  toast(`Subiendo ${imgs.length} imagen${imgs.length > 1 ? 'es' : ''} a ${session}…`, false, 0);
-  const results = await Promise.allSettled(imgs.map(async f => {
+  const big = ok.filter(f => f.size > MAX_UPLOAD_MB * 1024 * 1024);
+  const send = ok.filter(f => !big.includes(f));
+  toast(`Subiendo ${plural(send.length, 'archivo', 'archivos')} a ${session}…`, false, 0);
+  const results = await Promise.allSettled(send.map(async f => {
     const r = await fetch(`/api/sessions/${encodeURIComponent(session)}/upload`, {
       method: 'POST',
-      headers: { 'content-type': f.type, 'x-filename': encodeURIComponent(f.name || 'pegada') },
+      headers: { 'content-type': f.type || 'application/octet-stream', 'x-filename': encodeURIComponent(f.name || 'pegada') },
       body: f,
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(`${f.name}: ${data.error || (r.status === 413 ? 'demasiado grande (máx 20 MB)' : r.status)}`);
+    if (!r.ok) throw new Error(`${f.name}: ${data.error || (r.status === 413 ? `demasiado grande (máx ${MAX_UPLOAD_MB} MB)` : r.status)}`);
     return data.path;
   }));
   const paths = results.filter(r => r.status === 'fulfilled').map(r => r.value);
-  const errors = results.filter(r => r.status === 'rejected').map(r => r.reason.message);
+  const errors = [
+    ...results.filter(r => r.status === 'rejected').map(r => r.reason.message),
+    ...big.map(f => `${f.name}: demasiado grande (máx ${MAX_UPLOAD_MB} MB)`),
+    ...bad.map(f => `${f.name}: tipo no permitido`),
+  ];
   if (paths.length) {
     // como arrastrar archivos a la consola: rutas separadas por espacio, sin Enter
     await fetch(`/api/sessions/${encodeURIComponent(session)}/paste`, {
@@ -709,24 +730,28 @@ async function uploadImages(files, session = current) {
       body: JSON.stringify({ text: paths.join(' ') + ' ' }),
     });
   }
-  if (errors.length || skipped) toast([...errors, skipped ? `${skipped} archivo(s) no son imágenes` : ''].filter(Boolean).join(' · '), true, 6000);
-  else toast(`${paths.length} imagen${paths.length > 1 ? 'es adjuntadas' : ' adjuntada'} en ${session} — escribe tu mensaje y Enter`);
+  if (errors.length) toast(errors.join(' · '), true, 7000);
+  else {
+    const imgs = send.filter(isImage).length;
+    toast(`${plural(paths.length, 'archivo adjuntado', 'archivos adjuntados')} en ${session}` +
+      (imgs === paths.length ? ' — escribe tu mensaje y Enter' : ' — la ruta quedó en el mensaje: dile a Claude qué hacer y Enter'), false, 5000);
+  }
   terms.get(session)?.term.focus();
 }
 
 $('#btn-upload').onclick = () => $('#file-input').click();
-$('#file-input').onchange = e => { uploadImages(e.target.files); e.target.value = ''; };
+$('#file-input').onchange = e => { uploadFiles(e.target.files); e.target.value = ''; };
 
-// Ctrl+V con una imagen en el portapapeles (ej. captura con Win+Shift+S) → panel enfocado
+// Ctrl+V con una imagen o archivos copiados en el portapapeles → panel enfocado
 document.addEventListener('paste', e => {
-  const files = [...(e.clipboardData?.files || [])].filter(f => IMAGE_TYPES.includes(f.type));
+  const files = [...(e.clipboardData?.files || [])];
   if (!files.length || !current) return;
   e.preventDefault();
   e.stopImmediatePropagation();
-  uploadImages(files);
+  uploadFiles(files);
 }, true);
 
-// Arrastrar imágenes: van al panel sobre el que se sueltan
+// Arrastrar archivos: van al panel sobre el que se sueltan
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
 const paneOf = e => paneEls.findIndex(p => p.root.contains(e.target));
 let dragPane = null;
@@ -746,7 +771,7 @@ $('#grid').addEventListener('drop', e => {
   const i = paneOf(e);
   if (i < 0 || !panes[i] || !e.dataTransfer?.files?.length) return;
   focusPane(i);
-  uploadImages(e.dataTransfer.files, panes[i]);
+  uploadFiles(e.dataTransfer.files, panes[i]);
 });
 
 // Evitar cerrar la pestaña por accidente (Ctrl+W) con sesiones abiertas

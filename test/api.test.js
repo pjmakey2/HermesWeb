@@ -93,3 +93,25 @@ test('PWA: manifiesto e íconos sin sesión', async () => {
     assert.equal(r.status, 200, f);
   }
 });
+
+test('adjuntar archivos: documentos y audio sí, ejecutables no', async () => {
+  const up = (name, body, type = 'application/octet-stream') => fetch(srv.url + '/api/sessions/prueba/upload', {
+    method: 'POST', headers: { cookie, origin: srv.url, 'content-type': type, 'x-filename': encodeURIComponent(name) }, body,
+  });
+  const pdf = await up('Informe final.pdf', Buffer.from('%PDF-1.4 prueba'), 'application/pdf');
+  assert.equal(pdf.status, 200);
+  const { path: p } = await pdf.json();
+  assert.match(p, /\/up\/prueba\/\d{8}-\d{6}-[0-9a-f]{6}-Informe_final\.pdf$/);
+  const { readFileSync } = await import('node:fs');
+  assert.equal(readFileSync(p, 'utf8'), '%PDF-1.4 prueba');
+  const ogg = await up('Reunión 1.OGG', Buffer.from('OggS'), '');
+  assert.equal(ogg.status, 200);
+  assert.match((await ogg.json()).path, /-Reunion_1\.ogg$/);
+  assert.equal((await up('nota.docx', Buffer.from('PK'))).status, 200);
+  assert.equal((await up('virus.exe', Buffer.from('MZ'))).status, 415);
+  assert.equal((await up('sin-extension', Buffer.from('x'))).status, 415);
+  // captura pegada sin nombre: la extensión sale del tipo
+  assert.match((await (await up('', Buffer.from('png'), 'image/png')).json()).path, /\.png$/);
+  const types = await (await api('/api/upload-types')).json();
+  assert.ok(types.ext.includes('mp3') && types.ext.includes('pdf') && types.maxMb >= 20);
+});

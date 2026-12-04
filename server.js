@@ -364,34 +364,49 @@ app.delete('/api/sessions/:name', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
 });
 
-// ---------- subir imágenes ----------
+// ---------- subir archivos (imágenes, documentos, audio…) ----------
 // Se guardan en ~/.cache/hermesweb/uploads/<sesión>/ y sus rutas se "pegan" en la terminal,
-// igual que arrastrar archivos a una consola: Claude las adjunta como [Image #N].
+// igual que arrastrar archivos a una consola: Claude adjunta las imágenes como [Image #N] y
+// del resto ve la ruta, para que le digas qué hacer con el archivo.
 const UPLOAD_DIR = process.env.HERMES_UPLOAD_DIR || path.join(homedir(), '.cache', 'hermesweb', 'uploads');
-const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-const MAX_UPLOAD_MB = 20;
+const UPLOAD_EXT = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic',                        // imágenes
+  'pdf', 'docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'pptx', 'odp',  // documentos
+  'txt', 'md', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'html', 'sql',
+  'mp3', 'ogg', 'oga', 'opus', 'wav', 'm4a', 'aac', 'flac', 'webm', 'amr',   // audio
+  'mp4', 'mov', 'mkv',                                                       // video
+  'zip', 'tar', 'gz', 'tgz', '7z',
+]);
+const MAX_UPLOAD_MB = Number(process.env.HERMES_MAX_UPLOAD_MB || 100);
 
 app.post('/api/sessions/:name/upload',
-  express.raw({ type: Object.keys(IMAGE_EXT), limit: `${MAX_UPLOAD_MB}mb` }),
+  express.raw({ type: () => true, limit: `${MAX_UPLOAD_MB}mb` }),
   async (req, res) => {
     const { name } = req.params;
     if (!validName(name)) return res.status(400).json({ error: 'Nombre inválido' });
-    const ext = IMAGE_EXT[(req.headers['content-type'] || '').split(';')[0]];
-    if (!ext || !Buffer.isBuffer(req.body) || !req.body.length)
-      return res.status(415).json({ error: 'Solo imágenes PNG, JPG, GIF o WebP' });
+    let original = 'archivo';
+    try { original = decodeURIComponent(req.headers['x-filename'] || 'archivo'); } catch {}
+    const parsed = path.parse(original);
+    let ext = parsed.ext.slice(1).toLowerCase();
+    // pegado del portapapeles sin nombre (p. ej. una captura): la extensión sale del tipo
+    if (!ext) ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[(req.headers['content-type'] || '').split(';')[0]] || '';
+    if (ext === 'jpeg') ext = 'jpg';
+    if (!UPLOAD_EXT.has(ext)) return res.status(415).json({ error: `Tipo de archivo no permitido: ${ext ? '.' + ext : 'sin extensión'}` });
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Archivo vacío' });
     try {
-      const original = decodeURIComponent(req.headers['x-filename'] || 'imagen');
-      const base = path.parse(original).name.normalize('NFKD').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'imagen';
+      const base = parsed.name.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'archivo';
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
       const dir = path.join(UPLOAD_DIR, name);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const file = path.join(dir, `${stamp}-${randomBytes(3).toString('hex')}-${base}.${ext}`);
       await writeFile(file, req.body, { mode: 0o600 });
-      res.json({ path: file });
+      res.json({ path: file, size: req.body.length });
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
   });
+
+app.get('/api/upload-types', (req, res) => res.json({ ext: [...UPLOAD_EXT], maxMb: MAX_UPLOAD_MB }));
 
 // Pega texto en la sesión como "bracketed paste" (como Ctrl+V en una terminal)
 app.post('/api/sessions/:name/paste', async (req, res) => {
