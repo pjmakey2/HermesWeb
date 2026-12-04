@@ -10,7 +10,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb, findSession } from './lib/db.js';
 import { transcriptPath, info as transcriptInfo } from './lib/transcripts.js';
 import { usageReport, refreshUsage, sessionCost } from './lib/usage.js';
-import { channels as notifyChannels, markSeen, send as notifySend, startWatcher } from './lib/notify.js';
+import { channels as notifyChannels, markSeen, send as notifySend, startWatcher, setOwner as setNotifyOwner } from './lib/notify.js';
 import { startBackups, backupNow, listBackups, BACKUP_DIR } from './lib/backup.js';
 import { sessionDiff } from './lib/gitdiff.js';
 import { savedRouter } from './lib/saved.js';
@@ -19,6 +19,10 @@ import * as push from './lib/push.js';
 import * as dictate from './lib/dictate.js';
 import * as managed from './lib/managed.js';
 import * as machines from './lib/machines.js';
+import * as search from './lib/search.js';
+import * as users from './lib/users.js';
+import * as access from './lib/access.js';
+import { als } from './lib/context.js';
 import { DATA_DIR, groupTree } from './lib/db.js';
 import { startCleanup, UPLOAD_DAYS } from './lib/cleanup.js';
 import { loginStatus, startLoginWatcher } from './lib/claudeauth.js';
@@ -56,13 +60,20 @@ let authCache = { mtime: 0, auth: null };
 function getAuth() {
   let mtime = 0;
   try { mtime = statSync(AUTH_FILE).mtimeMs; } catch {}
-  if (mtime !== authCache.mtime) authCache = { mtime, auth: mtime ? loadAuth() : null };
+  if (mtime !== authCache.mtime) {
+    authCache = { mtime, auth: mtime ? loadAuth() : null };
+    if (authCache.auth && usersReady) users.syncOwnerFromAuth(authCache.auth);   // npm run set-password → Owner
+  }
   return authCache.auth;
 }
+let usersReady = false;
 if (!getAuth()) {
   console.error('No hay contraseña configurada. Ejecuta primero:  npm run set-password');
   process.exit(1);
 }
+// P-09: cuentas de usuario. La contraseña de auth.json es la del Owner principal (usuario "owner").
+users.ensureOwner(getAuth(), process.env.HERMES_OWNER_NAME || 'Owner');
+usersReady = true;
 
 // Token para el CLI (hcw log/summary/register, skill /session-log): ~/.config/hermesweb/api-token
 const API_TOKEN_FILE = path.join(CONFIG_DIR, 'api-token');
@@ -81,7 +92,16 @@ function bearerOk(req) {
 }
 
 const isSecure = req => req.secure || req.headers['x-forwarded-proto'] === 'https';
-const authed = req => validSession(getAuth(), req.headers.cookie) || bearerOk(req);
+// Usuario del pedido (P-09): cookie firmada con su id y versión, o el token del CLI (= Owner)
+function userFromReq(req) {
+  const c = validSession(getAuth(), req.headers.cookie);
+  if (c) {
+    const u = c.u ? users.get(c.u) : users.firstOwner();   // cookies de antes de P-09: el Owner
+    return u && u.active && (!c.u || c.v === u.version) ? u : null;
+  }
+  return bearerOk(req) ? users.firstOwner() : null;
+}
+const authed = req => (req.user ??= userFromReq(req));
 // Detrás de un proxy local (tailscale serve, caddy…) el Host puede venir reescrito: se acepta
 // X-Forwarded-Host solo si la conexión viene de la propia máquina.
 const fromLoopback = req => /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress || '');
@@ -202,18 +222,53 @@ app.post('/api/login', async (req, res) => {
   const ip = req.ip;
   const wait = loginBlocked(ip);
   if (wait) return res.status(429).json({ error: `Demasiados intentos. Espera ${wait}s.` });
-  const ok = await checkPassword(getAuth(), req.body?.password);
+  // sin usuario = el Owner principal (como antes de P-09)
+  const login = String(req.body?.login || '').trim().toLowerCase();
+  const u = login ? users.byLogin(login) : users.firstOwner();
+  const ok = !!u?.active && await users.checkUserPassword(u, req.body?.password);
   if (!ok) {
     loginFailed(ip);
+    users.audit(login || 'owner', 'login-fallido', '', '', ip);
     console.warn(`[auth] intento fallido desde ${ip}`);
-    return res.status(401).json({ error: 'Contraseña incorrecta' });
+    return res.status(401).json({ error: login ? 'Usuario o contraseña incorrectos' : 'Contraseña incorrecta' });
+  }
+  if (u.totp_secret) {
+    if (!req.body?.code) return res.status(401).json({ need2fa: true, error: 'Escribe el código de 6 dígitos de tu app de autenticación' });
+    if (!users.totpOk(u.totp_secret, req.body.code)) {
+      loginFailed(ip);
+      users.audit(u.login, 'login-fallido', '', 'código incorrecto', ip);
+      return res.status(401).json({ need2fa: true, error: 'Código incorrecto' });
+    }
   }
   loginOk(ip);
-  res.setHeader('Set-Cookie', makeSessionCookie(getAuth(), isSecure(req)));
+  users.touchLogin(u.id);
+  users.audit(u.login, 'login', '', '', ip);
+  res.setHeader('Set-Cookie', makeSessionCookie(getAuth(), isSecure(req), { u: u.id, v: u.version }));
   res.json({ ok: true });
 });
 
+// Invitaciones (P-09): enlace de un solo uso para que la persona elija su contraseña
+app.get('/invite', (req, res) => res.sendFile(path.join(__dirname, 'public', 'invite.html')));
+app.get('/api/invite/:token', (req, res) => {
+  const u = users.inviteUser(req.params.token);
+  if (!u) return res.status(404).json({ error: 'La invitación no es válida o ya venció: pide una nueva' });
+  res.json({ name: u.name, login: u.login, role: users.ROLE_LABEL[u.role], host: HOST_LABEL });
+});
+app.post('/api/invite/:token', async (req, res) => {
+  const ip = req.ip, wait = loginBlocked(ip);
+  if (wait) return res.status(429).json({ error: `Demasiados intentos. Espera ${wait}s.` });
+  try {
+    const u = await users.acceptInvite(req.params.token, req.body?.password);
+    users.audit(u.login, 'invitación-aceptada', '', '', ip);
+    users.touchLogin(u.id);
+    res.setHeader('Set-Cookie', makeSessionCookie(getAuth(), isSecure(req), { u: u.id, v: u.version }));
+    res.json({ ok: true });
+  } catch (e) { loginFailed(ip); res.status(e.status || 400).json({ error: e.message }); }
+});
+
 app.post('/api/logout', (req, res) => {
+  const u = authed(req);
+  if (u) users.audit(u.login, 'logout', '', '', req.ip);
   res.setHeader('Set-Cookie', clearSessionCookie(isSecure(req)));
   res.json({ ok: true });
 });
@@ -234,9 +289,34 @@ app.use('/api/managed', managed.router({
 
 app.use((req, res, next) => {
   // req.hermesOwner: pedido del Owner de esta máquina, ya validado por lib/managed.js (credencial + reglas)
-  if (authed(req) || req.hermesOwner) return next();
+  if (req.hermesOwner) { req.user = { id: 0, login: 'owner-remoto', name: req.hermesOwner.name, role: 'owner', system: true }; return next(); }
+  if (authed(req)) return als.run({ user: req.user }, next);   // el usuario viaja con el pedido (ver lib/context.js)
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'No autenticado' });
   res.redirect('/login');
+});
+
+// P-09: lo que no es Owner solo puede lo que le asignaron (lib/access.js)
+const sessionInfo = async name => {
+  if (isRemote(name)) { const s = machines.sessions().find(x => x.name === name); return s ? { machine: s.machine, cwd: s.cwd, perm: s.perm } : null; }
+  const s = (await listSessions()).find(x => x.name === name);
+  return s ? { cwd: s.cwd } : null;
+};
+const savedInfo = async ref => {
+  if (isRemote(ref)) { const d = await machines.savedDetail(ref).catch(() => null); return d ? { machine: d.machine, cwd: d.cwd, perm: d.perm } : null; }
+  const s = findSession(ref);
+  if (!s) return null;
+  const f = transcriptPath(s.session_uuid), i = f ? transcriptInfo(f) : null;
+  return { cwd: i?.cwd || expandHome(s.cwd) || homedir() };
+};
+const guard = access.guard({ sessionInfo, savedInfo });
+app.use((req, res, next) => (req.path.startsWith('/api/') ? guard(req, res, next) : next()));
+
+// registro general (P-09): todo lo que cambia algo, con quién lo hizo
+const NOISY = /^\/api\/(push\/check|dictate|sessions\/[^/]+\/scroll|search)/;
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.path.startsWith('/api/') && !NOISY.test(req.path) && !req.user?.system)
+    res.on('finish', () => { if (res.statusCode < 400) users.audit(req.user?.login, `${req.method} ${req.path}`, '', '', req.ip); });
+  next();
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -270,18 +350,25 @@ function sendForward(res, id, method, p, req) {
 app.get('/api/sessions', async (req, res) => {
   try {
     // ?seen=a,b → sesiones que una pestaña visible está mostrando (para no avisar al celular)
-    if (typeof req.query.seen === 'string' && req.query.seen) markSeen(req.query.seen.split(',').filter(n => validName(n) || /^[a-z0-9-]+:[A-Za-z0-9_-]+$/.test(n)));
+    if (typeof req.query.seen === 'string' && req.query.seen) markSeen(req.query.seen.split(',').filter(n => validName(n) || /^[a-z0-9-]+:[A-Za-z0-9_-]+$/.test(n)), req.user.id);
     const sessions = await listSessions();
     const owner = managed.ownerInfo();   // ¿esta máquina está administrada? (cartel 🛡 e indicador 👁)
     for (const s of sessions) {
-      if (owner && managed.shared(s)) { s.shared = true; s.watchers = managed.watchers(s.name); }
+      if (owner && managed.sharedAny(s)) { s.shared = true; s.watchers = managed.watchers(s.name); }
       const saved = s.uuid ? findSession(s.uuid) : null;
       s.saved = saved ? { id: saved.id, name: saved.name, title: saved.title } : null;
       const file = s.uuid && transcriptPath(s.uuid);
       const c = file ? sessionCost(file, s.uuid) : null;
       s.cost = c === undefined ? transcriptInfo(file)?.cost ?? null : c;
     }
-    res.json({ sessions: [...sessions, ...machines.sessions()], machines: machines.list(), managedBy: owner, home: homedir(), host: HOST_LABEL, version: VERSION, login: loginStatus() });
+    for (const s of sessions) if (s.shared) s.watchedBy = managed.watchedBy(s.name);
+    const u = req.user, own = access.isOwner(u);
+    const all = access.filter(u, [...sessions, ...machines.sessions()], s => ({ machine: s.machine, cwd: s.cwd, perm: s.perm }));
+    res.json({
+      sessions: all, machines: own ? machines.list() : machinesFor(u), managedBy: owner, home: homedir(), host: HOST_LABEL, version: VERSION,
+      login: own ? loginStatus() : null,
+      me: { id: u.id, login: u.login, name: u.name, role: u.role, local: access.targetPerm(u, 'local') },
+    });
   }
   catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
 });
@@ -289,9 +376,16 @@ app.get('/api/sessions', async (req, res) => {
 // P-07 etapa 2: la lista incluye las guardadas compartidas de las máquinas administradas
 app.get('/api/saved', route(async req => {
   const [local, remote] = await Promise.all([savedR.api.list(req.query), machines.savedLists(req.query)]);
+  const u = req.user, own = access.isOwner(u);
+  const item = s => ({ machine: s.machine, cwd: s.machine ? s.cwd : (s.transcript?.cwd || expandHome(s.cwd) || homedir()), perm: s.perm });
+  const sessions = access.filter(u, [...local.sessions, ...remote.sessions], item);
+  if (!own) return {
+    ...local, groups: access.targetPerm(u, 'local') ? local.groups : [], sessions, host: HOST_LABEL, machines: machinesFor(u),
+    counts: { active: sessions.filter(s => s.status === 'active').length, archived: sessions.filter(s => s.status === 'archived').length },
+  };
   return {
     ...local,
-    sessions: [...local.sessions, ...remote.sessions],
+    sessions,
     counts: { ...local.counts, active: (local.counts.active || 0) + remote.counts.active, archived: (local.counts.archived || 0) + remote.counts.archived },
     host: HOST_LABEL,
     machines: machines.list().filter(m => !m.paused).map(m => ({ id: m.id, name: m.name, perm: m.perm })),
@@ -362,9 +456,26 @@ app.post('/api/sessions/:name/scroll', async (req, res) => {
 });
 
 // ---------- uso y costo ----------
+// quien no es Owner: solo las sesiones de lo que tiene asignado; los totales se suman de esas
+function usageFor(u, report, machine) {
+  if (access.isOwner(u) || report.error) return report;
+  const sessions = access.filter(u, report.sessions || [], s => ({ machine, cwd: s.cwd || '', perm: machine ? 'admin' : undefined }));
+  if (sessions.length === (report.sessions || []).length && !report.partial && !users.accessOf(u.id).find(a => a.target === (machine || 'local'))?.folders) return report;
+  const sum = k => sessions.reduce((a, x) => a + (x[k] || 0), 0);
+  return { partial: true, sessions, month: Object.fromEntries(['input', 'output', 'cache_read', 'cache_write', 'cost', 'messages'].map(k => [k, sum(k)])), today: { cost: sum('today') }, week: null, days: [] };
+}
 app.get('/api/usage', async (req, res, next) => {
+  const u = req.user;
   // uso de una máquina administrada: ?machine=<id>
-  if (req.query.machine) return sendForward(res, String(req.query.machine), 'GET', `/usage?days=${Number(req.query.days) || 30}`, req);
+  if (req.query.machine) {
+    const id = String(req.query.machine);
+    if (!access.targetPerm(u, id)) return res.status(403).json({ error: 'No tienes acceso a esa máquina' });
+    try {
+      const r = await machines.forward(id, 'GET', `/usage?days=${Number(req.query.days) || 30}`, req);
+      return res.status(r.status).json(r.status < 400 ? usageFor(u, r.data, id) : r.data);
+    } catch (e) { return res.status(e.status || 502).json({ error: e.message }); }
+  }
+  if (!access.targetPerm(u, 'local')) return res.status(403).json({ error: 'No tienes acceso al uso de esta máquina' });
   try {
     const days = Math.max(1, Math.min(31, Number(req.query.days) || 30));
     const report = await usageReport({
@@ -375,9 +486,31 @@ app.get('/api/usage', async (req, res, next) => {
         return { title: sv?.title || i.title || '', cwd: i.cwd || '', saved: sv ? sv.name : null };
       },
     });
-    res.json(req.hermesUsageFilter ? req.hermesUsageFilter(report) : report);   // el Owner ve solo lo compartido
+    res.json(req.hermesUsageFilter ? req.hermesUsageFilter(report) : usageFor(u, report, null));   // el Owner remoto ve solo lo compartido
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// ---------- P-08: búsqueda en el historial (lib/search.js) ----------
+async function searchLocal(q) {
+  const r = search.search(q);
+  const live = new Map();
+  for (const l of await listSessions()) if (l.uuid) live.set(l.uuid.toLowerCase(), l.name);
+  r.sessions = r.sessions.map(s => {
+    const file = transcriptPath(s.uuid), i = (file && transcriptInfo(file)) || {}, sv = findSession(s.uuid);
+    return { ...s, title: sv?.title || i.title || '', cwd: i.cwd || '', saved: sv?.name || null, live: live.get(s.uuid) || null, mtime: i.mtime || 0 };
+  });
+  return r;
+}
+app.get('/api/search', route(async req => {
+  const q = String(req.query.q || '').slice(0, 200);
+  const local = await searchLocal(q);
+  // pedido del Owner de esta máquina: solo lo de aquí, y solo lo compartido
+  if (req.hermesOwner) return req.hermesSearchFilter ? req.hermesSearchFilter(local) : local;
+  const remote = await machines.searchAll(q);
+  const sessions = access.filter(req.user, [...local.sessions, ...remote.sessions], s => ({ machine: s.machine, cwd: s.cwd, perm: s.perm }));
+  return { sessions, total: access.isOwner(req.user) ? local.total + remote.total : sessions.length, host: HOST_LABEL, status: search.status(), errors: remote.errors };
+}));
+app.get('/api/search/status', (req, res) => res.json(search.status()));
 
 // ---------- ajustes / estado ----------
 // HERMES_PEERS="hp=https://hp.tu-tailnet.ts.net,laptop=http://100.x.y.z:7681" → selector de máquinas
@@ -387,14 +520,102 @@ const PEERS = (process.env.HERMES_PEERS || '').split(',').map(x => x.trim()).fil
 }).filter(p => p && /^https?:\/\//.test(p.url));
 
 app.get('/api/settings', (req, res) => {
+  const u = req.user;
+  if (!access.isOwner(u)) return res.json({
+    version: VERSION, host: HOST_LABEL, secure: isSecure(req), limited: true, docker: false, login: null, backups: { dir: '', list: [], total: 0 },
+    notify: push.count(u.id) ? ['push'] : [], pushCount: push.count(u.id), peers: [], uploadDays: UPLOAD_DAYS,
+  });
   res.json({
     version: VERSION, host: HOST_LABEL, docker: IN_DOCKER, secure: isSecure(req),
     notify: notifyChannels(), pushCount: push.count(), peers: PEERS, login: loginStatus(), uploadDays: UPLOAD_DAYS,
     backups: { dir: BACKUP_DIR, list: listBackups().slice(0, 5), total: listBackups().length },
   });
 });
+// ---------- P-09: mi cuenta ----------
+const totpPending = new Map();   // usuario -> secreto propuesto, hasta confirmarlo con un código
+app.get('/api/me', (req, res) => {
+  const u = req.user;
+  res.json({ ...users.publicUser(u), access: access.isOwner(u) ? null : users.accessOf(u.id), host: HOST_LABEL });
+});
+app.put('/api/me', route(req => { users.update(req.user.id, { name: req.body?.name }); }));
+app.put('/api/me/password', async (req, res) => {
+  try {
+    const u = users.get(req.user.id);
+    if (!await users.checkUserPassword(u, req.body?.current)) return res.status(400).json({ error: 'La contraseña actual no es correcta' });
+    await users.setPassword(u.id, req.body?.password);
+    // las demás sesiones de este usuario se cierran; esta pestaña recibe una cookie nueva
+    res.setHeader('Set-Cookie', makeSessionCookie(getAuth(), isSecure(req), { u: u.id, v: users.get(u.id).version }));
+    res.json({ ok: true });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+app.post('/api/me/totp', route(req => {
+  const secret = users.newTotpSecret();
+  totpPending.set(req.user.id, secret);
+  const label = encodeURIComponent(`HermesWeb ${HOST_LABEL}:${req.user.login}`);
+  return { secret, uri: `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent('HermesWeb ' + HOST_LABEL)}` };
+}));
+app.put('/api/me/totp', route(req => {
+  const secret = totpPending.get(req.user.id);
+  if (!secret || !users.totpOk(secret, req.body?.code)) throw Object.assign(new Error('Código incorrecto: revisa la hora del teléfono y vuelve a intentar'), { status: 400 });
+  users.setTotp(req.user.id, secret); totpPending.delete(req.user.id);
+}));
+app.delete('/api/me/totp', route(req => {
+  const u = users.get(req.user.id);
+  if (!users.totpOk(u.totp_secret, req.body?.code)) throw Object.assign(new Error('Código incorrecto'), { status: 400 });
+  users.setTotp(u.id, '');
+}));
+
+// ---------- P-09: usuarios (solo Owner; la guardia ya lo exige) ----------
+const inviteLink = (req, token) => `${(process.env.HERMES_PUBLIC_URL || `${isSecure(req) ? 'https' : 'http'}://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/$/, '')}/invite#${token}`;
+app.get('/api/users', (req, res) => res.json({ users: users.list(), targets: [{ id: 'local', name: `${HOST_LABEL} (esta máquina)` }, ...machines.list().map(m => ({ id: m.id, name: m.name }))] }));
+app.post('/api/users', route(req => {
+  const id = users.create(req.body || {});
+  users.setAccess(id, req.body?.access || []);
+  const { token, expires } = users.invite(id);
+  return { id, link: inviteLink(req, token), expires };
+}));
+app.patch('/api/users/:id', route(req => {
+  const id = Number(req.params.id), b = req.body || {};
+  if (id === req.user.id && (b.active === false || (b.role && b.role !== 'owner'))) throw Object.assign(new Error('No puedes quitarte el rol de Owner ni desactivarte a ti mismo'), { status: 400 });
+  users.update(id, b);
+  if (b.access) users.setAccess(id, b.access);
+}));
+app.delete('/api/users/:id', route(req => {
+  if (Number(req.params.id) === req.user.id) throw Object.assign(new Error('No puedes eliminarte a ti mismo'), { status: 400 });
+  users.remove(Number(req.params.id));
+}));
+app.post('/api/users/:id/invite', route(req => {
+  if (!users.get(Number(req.params.id))) throw Object.assign(new Error('No existe ese usuario'), { status: 404 });
+  const { token, expires } = users.invite(Number(req.params.id));
+  return { link: inviteLink(req, token), expires };
+}));
+app.delete('/api/users/:id/totp', route(req => { users.setTotp(Number(req.params.id), ''); }));
+// tablero del equipo (P-09, solo Owner): máquinas, sesiones por estado, costo y quién está conectado
+app.get('/api/team', route(async req => {
+  const count = list => list.reduce((a, s) => { const st = s.state || 'idle'; a[st] = (a[st] || 0) + 1; a.total++; return a; }, { total: 0 });
+  const cost = r => ({ today: r?.today?.cost ?? null, week: r?.week?.cost ?? null, month: r?.month?.cost ?? null, partial: !!r?.partial });
+  const localUsage = await usageReport({ days: 7, sessionInfo: () => ({}) }).catch(() => null);
+  const rows = [{ id: 'local', name: HOST_LABEL, status: 'ok', sessions: count(await listSessions()), cost: cost(localUsage) }];
+  await Promise.all(machines.list().map(async m => {
+    let u = null;
+    if (m.status === 'ok') { const r = await machines.forward(m.id, 'GET', '/usage?days=7', req).catch(() => null); u = r?.status === 200 ? r.data : null; }
+    rows.push({ id: m.id, name: m.name, status: m.paused ? 'paused' : m.status, error: m.error, perm: m.permLabel,
+      sessions: count(machines.sessions().filter(s => s.machine === m.id)), cost: cost(u) });
+  }));
+  const on = new Map(online.list().map(o => [o.id, o]));
+  return {
+    machines: rows,
+    users: users.list().map(u => ({ id: u.id, login: u.login, name: u.name, role: u.roleLabel, active: u.active, pending: u.pending, totp: u.totp, last_login: u.last_login, online: on.get(u.id)?.sessions || null })),
+  };
+}));
+app.get('/api/audit', (req, res) => res.json({ entries: users.auditList({ user: req.query.user || '', limit: Math.min(1000, Number(req.query.limit) || 300) }) }));
+
 // ---------- P-07: máquinas administradas (lado del Owner) ----------
-app.get('/api/machines', (req, res) => res.json({ owner: machines.ownerIdentity().name, machines: machines.list(), managedBy: managed.ownerInfo() }));
+const machinesFor = u => machines.list().filter(m => access.targetPerm(u, m.id))
+  .map(m => ({ id: m.id, name: m.name, status: m.status, error: m.error, paused: m.paused, perm: access.permOf(u, { machine: m.id, perm: m.perm, cwd: '' }) || access.targetPerm(u, m.id), permLabel: m.permLabel, sessions: m.sessions }));
+app.get('/api/machines', (req, res) => access.isOwner(req.user)
+  ? res.json({ owner: machines.ownerIdentity().name, machines: machines.list(), managedBy: managed.ownerInfo() })
+  : res.json({ owner: machines.ownerIdentity().name, machines: machinesFor(req.user), managedBy: null, limited: true }));
 app.post('/api/machines/probe', route(req => machines.probe(req.body || {})));
 app.post('/api/machines', route(req => machines.add(req.body || {})));
 app.patch('/api/machines/:id', route(req => machines.update(req.params.id, req.body || {})));
@@ -402,17 +623,17 @@ app.delete('/api/machines/:id', route(req => machines.remove(req.params.id)));
 app.get('/api/machines/:id/log', route(req => machines.accessLog(req.params.id)));
 
 // avisos push: cada equipo (teléfono, laptop) se suscribe desde ⚙ Ajustes
-app.get('/api/push', (req, res) => res.json({ publicKey: push.publicKey(), count: push.count() }));
+app.get('/api/push', (req, res) => res.json({ publicKey: push.publicKey(), count: push.count(req.user.id) }));
 app.post('/api/push/subscribe', (req, res) => {
-  try { push.subscribe(req.body?.subscription, req.body?.label); res.json({ ok: true, count: push.count() }); }
+  try { push.subscribe(req.body?.subscription, req.body?.label, req.user.id); res.json({ ok: true, count: push.count(req.user.id) }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 app.post('/api/push/unsubscribe', (req, res) => {
-  push.unsubscribe(String(req.body?.endpoint || '')); res.json({ ok: true, count: push.count() });
+  push.unsubscribe(String(req.body?.endpoint || '')); res.json({ ok: true, count: push.count(req.user.id) });
 });
 app.post('/api/push/check', (req, res) => res.json({ subscribed: push.has(String(req.body?.endpoint || '')) }));
 app.post('/api/notify/test', async (req, res) => {
-  try { res.json(await notifySend('HermesWeb', `Aviso de prueba desde ${HOST_LABEL}`)); }
+  try { res.json(await notifySend('HermesWeb', `Aviso de prueba desde ${HOST_LABEL}`, { userIds: [req.user.id] })); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 app.post('/api/backup', (req, res) => {
@@ -551,21 +772,37 @@ server.on('upgrade', async (req, socket, head) => {
     const owner = managed.authWs(req);
     if (!owner) return deny();
     const name = url.searchParams.get('session');
-    const access = validName(name) && await managed.wsAccess(owner, name, listSessions);
-    if (!access) return deny('404 Not Found');
+    const acc = validName(name) && await managed.wsAccess(owner, name, listSessions);
+    if (!acc) return deny('404 Not Found');
     return wss.handleUpgrade(req, socket, head, ws => {
-      const watch = managed.wsOpened(owner, name, access.readOnly);
-      attachTerminal(ws, url, { readOnly: access.readOnly, onWrite: () => watch.wrote(), onClose: () => watch.closed() });
+      const watch = managed.wsOpened(owner, name, acc.readOnly, managed.wsUser(req));
+      attachTerminal(ws, url, { readOnly: acc.readOnly, onWrite: () => watch.wrote(), onClose: () => watch.closed() });
     });
   }
   if (url.pathname !== '/ws' || !sameOrigin(req) || !authed(req)) return deny();
+  const user = req.user, name = url.searchParams.get('session');
+  // P-09: el permiso del usuario sobre esa sesión decide si puede abrirla y si puede escribir
+  const info = await sessionInfo(name).catch(() => null);
+  const perm = info && access.permOf(user, info);
+  if (!perm) return deny('403 Forbidden');
+  const readOnly = !access.atLeast(perm, 'control');
+  users.audit(user.login, 'terminal', name, readOnly ? 'ver' : 'controlar', req.socket.remoteAddress);
   wss.handleUpgrade(req, socket, head, ws => {
-    const name = url.searchParams.get('session');
+    online.open(user, name);
+    ws.on('close', () => online.close(user, name));
     // P-07: sesión de una máquina administrada → se reenvía a esa máquina
-    if (isRemote(name)) return machines.proxyTerminal(ws, name, url.searchParams.get('cols') || 120, url.searchParams.get('rows') || 40);
-    attachTerminal(ws, url);
+    if (isRemote(name)) return machines.proxyTerminal(ws, name, url.searchParams.get('cols') || 120, url.searchParams.get('rows') || 40, { readOnly, user: user.name });
+    attachTerminal(ws, url, { readOnly });
   });
 });
+
+// quién está conectado ahora y a qué terminales (tablero del equipo, P-09)
+const online = {
+  byUser: new Map(),   // id -> { user, sessions: Map(nombre -> cantidad), since }
+  open(u, name) { const e = this.byUser.get(u.id) || { user: { id: u.id, login: u.login, name: u.name, role: u.role }, sessions: new Map(), since: Date.now() }; e.sessions.set(name, (e.sessions.get(name) || 0) + 1); this.byUser.set(u.id, e); },
+  close(u, name) { const e = this.byUser.get(u.id); if (!e) return; const n = (e.sessions.get(name) || 1) - 1; n > 0 ? e.sessions.set(name, n) : e.sessions.delete(name); if (!e.sessions.size) this.byUser.delete(u.id); },
+  list() { return [...this.byUser.values()].map(e => ({ ...e.user, sessions: [...e.sessions.keys()], since: e.since })); },
+};
 
 // readOnly: cliente tmux de solo lectura que además no cambia el tamaño de la ventana de quien
 // trabaja en ella (el Owner con permiso "ver")
@@ -614,14 +851,24 @@ getDb();
 startBackups();
 dictate.warm();
 startCleanup(UPLOAD_DIR);
-startLoginWatcher({ send: notifySend, host: HOST_LABEL });
+// el login de Claude de esta máquina es asunto de los Owners
+startLoginWatcher({ send: (t, b, o) => notifySend(t, b, { ...o, userIds: users.list().filter(u => u.role === 'owner' && u.active).map(u => u.id) }), host: HOST_LABEL });
 push.init(CONFIG_DIR, process.env.HERMES_PUBLIC_URL || 'https://github.com/pjmakey2/HermesWeb');
 // en Docker el usuario se llama "node": el nombre por defecto sale de $HOME
 machines.init({ configDir: CONFIG_DIR, owner: process.env.HERMES_OWNER_NAME || `${path.basename(homedir())} (${HOST_LABEL})` });
 // avisos: sesiones propias + las de las máquinas administradas que tienen avisos activados
 const watchList = async () => [...await listSessions(), ...machines.sessions({ forNotify: true })];
-startWatcher({ listSessions: watchList, host: HOST_LABEL, baseUrl: (process.env.HERMES_PUBLIC_URL || '').replace(/\/$/, '') });
-refreshUsage().catch(() => {});   // primera lectura de los transcripts en segundo plano
+// a quién avisar de cada sesión: a los usuarios activos que pueden verla (cache de unos segundos)
+let audienceCache = { at: 0, list: [] };
+const audience = s => {
+  if (Date.now() - audienceCache.at > 10_000) audienceCache = { at: Date.now(), list: users.list().filter(u => u.active && !u.pending) };
+  return audienceCache.list.filter(u => access.canSee(u, { machine: s.machine, cwd: s.cwd, perm: s.perm })).map(u => u.id);
+};
+push.setLegacyOwner(() => users.firstOwner()?.id ?? null);
+setNotifyOwner(() => users.firstOwner()?.id ?? null);
+startWatcher({ audience, listSessions: watchList, host: HOST_LABEL, baseUrl: (process.env.HERMES_PUBLIC_URL || '').replace(/\/$/, '') });
+refreshUsage().catch(() => {});
+search.init({ dataDir: DATA_DIR });   // índice del historial, en segundo plano   // primera lectura de los transcripts en segundo plano
 server.listen(PORT, HOST, () => {
   const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
   console.log(`HermesWeb escuchando en http://${shown}:${PORT}`);

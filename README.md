@@ -99,6 +99,22 @@ enviar: las imágenes las adjunta como `[Image #N]`; del resto ve la ruta y le d
 ("resume este PDF", "transcribe el audio"…). Imágenes, PDF, Word/Excel/PowerPoint, texto, audio
 (mp3, ogg, opus, wav, m4a…), video y comprimidos; máx 100 MB c/u (`HERMES_MAX_UPLOAD_MB`).
 
+### Buscar en el historial (`Alt+F` o 🔍)
+"¿En qué sesión hice…?": busca en todas las conversaciones de Claude de esta máquina (y de las
+administradas): lo que escribiste, lo que respondió, los comandos que corrió y los archivos que
+tocó. Palabras sueltas (deben aparecer todas) o una "frase exacta"; sin importar acentos ni
+mayúsculas. Desde cada resultado: ↗ Ir (si está abierta), ▶ Abrir (si está guardada) o ▶ Retomar
+(abre una terminal con `claude --resume` en su carpeta).
+
+### Equipos: varios usuarios
+⚙ Ajustes → **Usuarios → + Invitar**: usuario, nombre, rol (Supervisor, Desarrollador u Owner) y
+qué puede ver y hacer en cada máquina (ver / controlar / administrar, y opcionalmente solo algunas
+carpetas). Se genera un enlace de un solo uso (48 h) con el que la persona elige su contraseña.
+Cada uno entra con su usuario (el Owner puede dejarlo vacío) y ve solo lo suyo; en **Mi cuenta**
+cambia su contraseña y activa el **segundo factor** (app de autenticación). El botón **👥 Equipo**
+muestra las máquinas, las sesiones por estado, el costo y quién está conectado; **Registro** guarda
+quién hizo qué. Diseño: [docs/P-09-equipos.md](docs/P-09-equipos.md).
+
 ### Login de Claude por vencer
 Cuando faltan 3 días o menos para que venza el login de Claude Code en la máquina, aparece un cartel
 arriba y llega un aviso al celular (una vez por día): ejecuta `/login` en cualquier sesión. La
@@ -202,6 +218,7 @@ En la web: botón **⌨ Atajos** (abajo a la izquierda), `Alt+H`, o `?` fuera de
 | `Alt+1…9` | mostrar esa sesión en el panel enfocado |
 | `Alt+N` | nueva sesión (en «Guardadas»: nueva sesión guardada) |
 | `Alt+G` | alternar Terminales / Guardadas |
+| `Alt+F` | buscar en el historial de todas las conversaciones |
 | `Alt+M` | dictar por voz (otra vez termina, `Esc` descarta) |
 | `Alt+S` | contraer / mostrar la barra lateral |
 | `Alt+Shift+1…5` | distribución: una · dos apiladas · dos lado a lado · tres (2 arriba + 1 abajo) · 2×2 |

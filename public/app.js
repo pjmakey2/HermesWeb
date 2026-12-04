@@ -6,6 +6,8 @@ import * as tools from '/tools.js';
 import * as launcher from '/launcher.js';
 import * as termfont from '/termfont.js';
 import * as dictate from '/dictate.js';
+import * as searchUi from '/search.js';
+import * as usersUi from '/users.js';
 
 const $ = s => document.querySelector(s);
 const terms = new Map();     // name -> { term, fit, el, ws, retry, closedByUs }
@@ -49,10 +51,10 @@ const saveLayout = () => localStorage.setItem('hermes.layout', JSON.stringify({ 
 const visibleNames = () => new Set(zoomed ? [panes[focused]].filter(Boolean) : panes.filter(Boolean));
 
 // ---------- P-07: sesiones de máquinas administradas ("<máquina>:<sesión>") ----------
-let machines = [], managedBy = null;
+let machines = [], managedBy = null, me = null;   // me: usuario actual (P-09)
 const label = s => s?.remote ? s.rname : s?.name || '';            // nombre a mostrar
 const PERM_RANK = { view: 0, control: 1, admin: 2 };
-const can = (s, perm) => !s?.remote || PERM_RANK[s.perm] >= PERM_RANK[perm];   // las locales: todo
+const can = (s, perm) => !s?.perm || PERM_RANK[s.perm] >= PERM_RANK[perm];   // sin perm (Owner, locales): todo
 const PERM_TXT = { view: '👁 solo ver', control: 'controlar', admin: 'administrar' };
 
 // ---------- estado de una sesión ----------
@@ -80,11 +82,22 @@ function ago(ms) {
 // P-07: esta máquina está administrada → se avisa al desarrollador qué se comparte y con quién
 function managedBanner() {
   const el = $('#managed-banner');
-  if (!managedBy) { el.hidden = true; return; }
-  const what = managedBy.folders ? [...managedBy.folders, ...(managedBy.groups || []).map(g => `grupo ${g}`)].join(', ') || 'nada por ahora' : 'todas las sesiones';
-  el.textContent = `🛡 Máquina administrada por ${managedBy.name} · comparte: ${what} · permiso: ${managedBy.permLabel}`;
+  if (!managedBy?.length) { el.hidden = true; return; }
+  const one = o => `${o.name} (comparte: ${o.folders ? [...o.folders, ...(o.groups || []).map(g => `grupo ${g}`)].join(', ') || 'nada por ahora' : 'todas las sesiones'} · ${o.permLabel})`;
+  el.textContent = `🛡 Máquina administrada por ${managedBy.map(one).join(' · ')}`;
   el.hidden = false;
 }
+
+// P-09: lo que no es del Owner se oculta (el servidor igual lo impide)
+function applyRole() {
+  const owner = me?.role === 'owner';
+  document.body.classList.toggle('not-owner', !owner);
+  const canCreate = owner || me?.local === 'admin' || machines.some(m => m.perm === 'admin');
+  $('#btn-new').hidden = $('#btn-new-2').hidden = !canCreate;
+  $('#btn-team').hidden = !owner;
+  $('#btn-saved-new').hidden = !(owner || me?.local === 'admin');
+}
+$('#btn-team').onclick = () => usersUi.openTeam();
 
 // cartel cuando el login de Claude Code está por vencer (o venció) en esta máquina
 function loginWarn(l) {
@@ -117,6 +130,7 @@ async function refresh() {
     sessions = data.sessions;
     machines = data.machines || [];
     managedBy = data.managedBy || null;
+    if (data.me && JSON.stringify(data.me) !== JSON.stringify(me)) { me = data.me; applyRole(); }
     loginWarn(data.login);
     managedBanner();
   } catch { return; }
@@ -180,7 +194,7 @@ function render() {
     li.innerHTML = `<span class="dot ${st}"></span><span class="name"></span><span class="key">${i < 9 ? 'Alt+' + (i + 1) : ''}</span><span class="sub"></span>`;
     li.querySelector('.name').textContent = label(s);
     li.querySelector('.sub').textContent = describe(s);
-    if (s.watchers) li.querySelector('.name').insertAdjacentHTML('beforeend', ` <span class="watch-mark" title="${(managedBy?.name || 'El Owner').replace(/"/g, '&quot;')} está viendo esta sesión">👁</span>`);
+    if (s.watchers) li.querySelector('.name').insertAdjacentHTML('beforeend', ` <span class="watch-mark" title="${(s.watchedBy?.join(', ') || 'El Owner').replace(/"/g, '&quot;')} ${s.watchers > 1 ? 'están viendo' : 'está viendo'} esta sesión">👁</span>`);
     if (s.remote) li.classList.add('remote');
     if (s.saved) li.querySelector('.name').insertAdjacentHTML('beforeend', ' <span class="saved-mark" title="Guardada en el catálogo">★</span>');
     li.onclick = () => { if (view !== 'terms') setView('terms'); select(s.name); if (phone.matches) setSidebar(true); };
@@ -622,6 +636,7 @@ function handleShortcut(e) {
     return false;
   }
   if (e.code === 'KeyM') { e.preventDefault(); dictate.toggle(); return true; }
+  if (e.code === 'KeyF') { e.preventDefault(); searchUi.open(); return true; }
   if (e.code === 'KeyN') { e.preventDefault(); openNew(); return true; }
   if (e.code === 'KeyS') { e.preventDefault(); toggleSidebar(); return true; }
   if (e.code === 'KeyZ') { e.preventDefault(); toggleZoom(); return true; }
@@ -685,8 +700,9 @@ function openNew() {
   f.cwd.value = dirs[0] || '~';
   // P-07: también se puede crear en una máquina administrada con permiso "administrar"
   const adm = machines.filter(m => m.status === 'ok' && m.perm === 'admin');
-  $('#new-machine-row').hidden = !adm.length;
-  f.machine.innerHTML = `<option value="">${host || 'Esta máquina'}</option>` +
+  $('#new-machine-row').hidden = !adm.length;   // (sin máquinas con "administrar": solo esta)
+  const localOk = !me || me.role === 'owner' || me.local === 'admin';
+  f.machine.innerHTML = (localOk ? `<option value="">${host || 'Esta máquina'}</option>` : '') +
     adm.map(m => `<option value="${m.id}">${m.name.replace(/</g, '&lt;')}${m.folders ? ' — en ' + m.folders.join(', ').replace(/</g, '&lt;') : ''}</option>`).join('');
   $('#dlg-new').showModal();
   f.name.focus();
@@ -874,6 +890,21 @@ tools.init({
   send: (name, data) => { const t = terms.get(name); if (t?.ws?.readyState === 1) t.ws.send(enc.encode(data)); },
   focusTerm: () => terms.get(current)?.term.focus(),
   refit: () => requestAnimationFrame(() => { paneEls.forEach((_, i) => fitPane(i)); placeSplitters(); }),
+});
+
+searchUi.init({
+  pretty: p => prettyPath(p),
+  toast: (m, err) => toast(m, err),
+  async goTo(name) { setView('terms'); await refresh(); select(name); },
+  showSaved(name) { setView('saved'); saved.show(name); },
+  async openSaved(name) {
+    try {
+      const r = await fetch(`/api/saved/${encodeURIComponent(name)}/open`, { method: 'POST' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'No se pudo abrir');
+      setView('terms'); await refresh(); select(d.name);
+    } catch (e) { toast(e.message, true); }
+  },
 });
 
 dictate.init({

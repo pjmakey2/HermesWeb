@@ -3,7 +3,7 @@
 //
 //   npm run managed -- enroll    genera la clave de adopción (un solo uso, vence en 7 días)
 //   npm run managed -- status    muestra si la máquina está administrada y por quién
-//   npm run managed -- release   deja de compartir: el Owner pierde el acceso
+//   npm run managed -- release [Owner]   deja de compartir con ese Owner (o con todos)
 //
 // Con Docker (lo hace scripts/deploy.sh --managed):  docker exec hermesweb node scripts/managed.js enroll
 import { homedir, hostname } from 'node:os';
@@ -32,20 +32,22 @@ En el HermesWeb del Owner: ⚙ Ajustes → Máquinas → + Agregar máquina, con
 `);
   } else if (cmd === 'status') {
     const s = managed.status();
-    if (s.owner) {
-      console.log(`Administrada por ${s.owner.name} desde ${fmt(s.owner.adoptedAt)}`);
-      console.log(`  Permiso:   ${managed.PERM_LABEL[s.owner.perm]}`);
-      console.log(`  Comparte:  ${s.owner.folders ? s.owner.folders.join(', ') : 'todas las sesiones'}`);
-    } else if (s.enroll) {
+    for (const o of s.owners) {
+      console.log(`Administrada por ${o.name} desde ${fmt(o.adoptedAt)}`);
+      console.log(`  Permiso:   ${managed.PERM_LABEL[o.perm]}`);
+      console.log(`  Comparte:  ${o.folders ? [...o.folders, ...o.groups.map(g => 'grupo ' + g)].join(', ') || 'nada' : 'todas las sesiones'}`);
+    }
+    if (s.owners.length) { if (s.enroll && !s.enroll.expired) console.log(`Hay una clave de adopción vigente (para sumar otro Owner) hasta ${fmt(s.enroll.expires)}.`); }
+    else if (s.enroll) {
       console.log(s.enroll.expired ? 'No administrada. La clave de adopción venció: npm run managed -- enroll' : `No administrada. Hay una clave de adopción vigente hasta ${fmt(s.enroll.expires)}.`);
     } else console.log('No administrada. Para prepararla: npm run managed -- enroll');
   } else if (cmd === 'release') {
     const s = managed.status();
-    if (!s.owner) { console.log('Esta máquina no está administrada.'); process.exit(0); }
-    managed.release('cli');
-    console.log(`Listo: ${s.owner.name} ya no tiene acceso a esta máquina.`);
+    if (!s.owners.length) { console.log('Esta máquina no está administrada.'); process.exit(0); }
+    const gone = managed.release('cli', process.argv[3] || null);
+    console.log(`Listo: ${gone.join(', ')} ya no ${gone.length > 1 ? 'tienen' : 'tiene'} acceso a esta máquina.`);
   } else {
-    console.error('Uso: npm run managed -- enroll | status | release');
+    console.error('Uso: npm run managed -- enroll | status | release [Owner]');
     process.exit(2);
   }
 } catch (e) {

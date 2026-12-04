@@ -35,25 +35,36 @@
       <h1>Hermes<span>Web</span></h1>
       <p class="sub">Tus sesiones de Claude Code</p>
     </div>
+    <label>Usuario
+      <input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="vacío = Owner">
+    </label>
     <label>Contraseña
-      <input type="password" name="password" autocomplete="current-password" autofocus required>
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <label id="code-row" hidden>Código de tu app de autenticación
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456">
     </label>
     <p class="error" id="err"></p>
     <button id="btn">Ingresar</button>
   </form>
   <script>
     const f = document.getElementById('f'), err = document.getElementById('err'), btn = document.getElementById('btn');
+    // se recuerda el usuario en este equipo (la contraseña nunca)
+    f.login.value = localStorage.getItem('hermes.login') || '';
+    (f.login.value ? f.password : f.login).focus();
     f.addEventListener('submit', async e => {
       e.preventDefault();
       btn.disabled = true; err.textContent = '';
       try {
         const r = await fetch('/api/login', {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ password: f.password.value }),
+          body: JSON.stringify({ login: f.login.value.trim(), password: f.password.value, code: f.code.value.trim() || undefined }),
         });
-        if (r.ok) return location.replace('/' + location.hash);
-        err.textContent = (await r.json()).error || 'Error';
-        f.password.select();
+        if (r.ok) { localStorage.setItem('hermes.login', f.login.value.trim()); return location.replace('/' + location.hash); }
+        const d = await r.json();
+        err.textContent = d.error || 'Error';
+        if (d.need2fa) { document.getElementById('code-row').hidden = false; f.code.focus(); f.code.select(); }
+        else f.password.select();
       } catch { err.textContent = 'No se pudo conectar con el servidor'; }
       btn.disabled = false;
     });

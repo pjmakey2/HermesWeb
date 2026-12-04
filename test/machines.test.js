@@ -59,7 +59,7 @@ test('"ver": la terminal llega pero lo que se escribe se descarta; la otra máqu
   assert.ok(t.out().length > 0);
   const devCookie = await login(dev.url, dev.password);
   const mine = await (await fetch(dev.url + '/api/sessions', { headers: { cookie: devCookie } })).json();
-  assert.equal(mine.managedBy.name, 'Peter');
+  assert.equal(mine.managedBy[0].name, 'Peter');
   assert.equal(mine.sessions.find(x => x.name === 'ClienteX').watchers, 1);
   t.w.send(Buffer.from('echo ESCRITO-VER\r'), { binary: true });
   await sleep(700);
@@ -67,12 +67,13 @@ test('"ver": la terminal llega pero lo que se escribe se descarta; la otra máqu
   t.w.close();
 });
 
-test('sesión no compartida: se cierra sin mandar nada', async () => {
+test('sesión no compartida: se rechaza sin mandar nada', async () => {
+  // el central no la conoce (la máquina no la comparte): ni siquiera abre la conexión
   const w = new WebSocket(central.url.replace('http', 'ws') + '/ws?session=juan:Privada&cols=80&rows=20', { headers: { cookie: api.cookie, origin: central.url } });
   let bytes = 0;
   w.on('message', d => { bytes += d.length; });
-  const [code] = await new Promise(r => w.on('close', (c, why) => r([c, String(why)])));
-  assert.equal(code, 4003);
+  const err = await new Promise(r => { w.on('error', r); w.on('close', () => r(null)); });
+  assert.match(String(err?.message), /403/);
   assert.equal(bytes, 0);
 });
 
@@ -195,6 +196,6 @@ test('registro de accesos y quitar la máquina (la libera allá)', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.data.warning, '');
   const devCookie = await login(dev.url, dev.password);
-  assert.equal((await (await fetch(dev.url + '/api/sessions', { headers: { cookie: devCookie } })).json()).managedBy, null);
+  assert.equal((await (await fetch(dev.url + '/api/sessions', { headers: { cookie: devCookie } })).json()).managedBy, null);   // ya no tiene Owners
   assert.equal((await api('/api/sessions')).data.sessions.filter(x => x.remote).length, 0);
 });

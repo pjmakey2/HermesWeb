@@ -42,6 +42,8 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
 | F-26 | **Máquinas administradas, etapa 2 (guardadas)**: las sesiones guardadas de las máquinas aparecen en «Guardadas» con su máquina (💻), filtro por máquina, sección por máquina, ficha de solo lectura y «Abrir en <máquina>» (permiso administrar); también en `Alt+Shift+J` | — | 2026-12-04 | 🚧 | `lib/saved.js`, `lib/managed.js`, `lib/machines.js`, `public/saved.js` |
 | F-27 | **Máquinas administradas, etapas 2 y 3 completas**: editar desde el Owner las guardadas de la máquina (fijar, editar, archivar, eliminar: administrar · reseña e historia: controlar), ★ Guardar una sesión remota, adjuntar archivos, cambios (git), scroll del teléfono y uso/costo de la máquina; permiso por carpeta (`carpeta : ver`) y compartir por grupos de guardadas | — | 2026-12-04 | 🚧 | `lib/managed.js` (reglas), `lib/machines.js`, `public/saved.js`, `public/machines.js` |
 | F-28 | Corrección: la lista «Elige una sesión para este panel» de un panel vacío fallaba (v0.6.0) | — | 2026-12-04 | 🚧 | `public/app.js` |
+| F-29 | **Buscar en el historial** (P-08, `Alt+F` o 🔍): todas las conversaciones de Claude (lo que escribiste, respuestas, comandos y archivos), de esta máquina y de las administradas; ir, abrir o retomar desde el resultado. Índice SQLite FTS5 incremental, sin acentos ni mayúsculas | — | 2026-12-04 | 🚧 | `lib/search.js`, `public/search.js` |
+| F-30 | **Equipos, etapas 9.1–9.3** (P-09): usuarios con rol (Owner, Supervisor, Desarrollador), login por usuario, permisos por usuario y máquina (y carpetas), invitaciones de un solo uso, segundo factor (TOTP), registro general, avisos por usuario, tablero 👥 del equipo, varios Owners por máquina y el usuario real en el 👁 y el registro de la máquina | — | 2026-12-04 | 🚧 | `lib/users.js`, `lib/access.js`, `lib/managed.js`, `public/users.js`, `public/invite.html` |
 
 ## Propuestas (backlog)
 
@@ -54,8 +56,8 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
 | P-05 | Aviso de login de Claude por vencer | Enterarse antes de que las sesiones fallen (*"login expires in 1 day"*) | Media | → F-23 |
 | P-06 | Corregir el costo del panel lateral en sesiones largas | El número no coincide con el real | Media | → F-24 |
 | P-07 | **Máquinas administradas**: el Owner agrega máquinas (la laptop, las de los desarrolladores) con una clave de adopción y ve/controla sus sesiones compartidas desde un solo HermesWeb. Diseño: [P-07-maquinas-administradas.md](P-07-maquinas-administradas.md) | Ver todo desde una sola página; base para el equipo | Alta | → F-25, F-26, F-27 (completa) |
-| P-08 | Búsqueda en el historial de todas las sesiones | Encontrar "¿en qué sesión hice X?" | Baja | 📋 |
-| P-09 | **HermesWeb para equipos**: varios usuarios con cuenta y rol (Owner, desarrollador…) en el central, y máquinas que se conectan solas al central sin exponerse. Ver el diseño de P-07 | Supervisar y ayudar a los desarrolladores | Media | 📋 |
+| P-08 | Búsqueda en el historial de todas las sesiones | Encontrar "¿en qué sesión hice X?" | Media | → F-29 |
+| P-09 | **HermesWeb para equipos**: cuentas con rol (Owner, Supervisor, Desarrollador) en cualquier HermesWeb central, permisos por usuario y máquina, invitaciones, varios Owners por máquina, registro, tablero y segundo factor. Diseño: [P-09-equipos.md](P-09-equipos.md) | Supervisar y ayudar a los desarrolladores | Alta | 9.1–9.3 → F-30 · 9.4 📋 |
 
 ## Notas de decisiones
 
@@ -71,6 +73,14 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
   se pasa con `-c` a un shell interactivo de login (`zsh -l -i -c 'claude …; exec zsh -l'`), con
   `trap : INT` para que un Ctrl+C no cierre la sesión. Efecto visible: en carpetas con `.env`, dotenv
   pregunta al abrir y otra vez al salir de claude (cuando arranca el shell que queda).
+- **F-29 (búsqueda):** el índice va en `~/.local/share/hermesweb/search.db` (aparte de la base de
+  sesiones, para no inflar sus respaldos). No indexa la salida de las herramientas: es lo más pesado
+  y casi nunca lo que se busca. En llm0: 2,7 GB de transcripts → índice de 90 MB en ~25 s; cada
+  búsqueda tarda 10–70 ms.
+- **F-30 (equipos):** la contraseña de siempre pasó a ser la del usuario `owner` (en el login, el
+  usuario puede quedar vacío). Por defecto se niega: quien no es Owner solo puede las rutas listadas
+  en `lib/access.js`, sobre lo que tiene asignado; las sesiones que no puede ver responden "no existe".
+  La máquina administrada sigue siendo la última barrera. Ver `docs/P-09-equipos.md`.
 - **F-22 (limpieza):** cada 6 horas se borran los adjuntos con más de `HERMES_UPLOAD_DAYS` días
   (por defecto 30) y las carpetas de sesión que quedan vacías. El audio del dictado no se guarda nunca.
 - **F-23 (login):** Claude Code guarda en `~/.claude/.credentials.json` un token de acceso que se renueva

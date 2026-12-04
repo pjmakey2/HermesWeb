@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HermesWeb · Invitación</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    html, body { margin: 0; height: 100%; background: #0d1117; color: #d6dbe4; }
+    body { display: grid; place-items: center; }
+    form {
+      width: min(340px, 90vw); background: #161b22; border: 1px solid #2a3140;
+      border-radius: 12px; padding: 28px; display: flex; flex-direction: column; gap: 14px;
+    }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h1 span { color: #d97757; }
+    p.sub { margin: 0 0 6px; color: #7d8590; font-size: 13px; }
+    label { font-size: 12px; color: #7d8590; display: flex; flex-direction: column; gap: 6px; }
+    input {
+      font: 15px ui-sans-serif, system-ui, sans-serif; color: #d6dbe4; background: #0d1117;
+      border: 1px solid #2a3140; border-radius: 7px; padding: 10px 12px;
+    }
+    input:focus { outline: none; border-color: #d97757; }
+    button {
+      font: inherit; font-weight: 600; padding: 10px; border-radius: 7px; cursor: pointer;
+      background: #d97757; border: 1px solid #d97757; color: #fff;
+    }
+    button:disabled { opacity: .6; cursor: wait; }
+    .error { color: #f85149; font-size: 13px; min-height: 1.2em; margin: 0; }
+  </style>
+</head>
+<body>
+  <form id="f">
+    <div>
+      <h1>Hermes<span>Web</span></h1>
+      <p class="sub" id="sub">Invitación</p>
+    </div>
+    <p class="sub" id="who"></p>
+    <label>Elige tu contraseña (mínimo 10 caracteres)
+      <input type="password" name="password" autocomplete="new-password" minlength="10" required>
+    </label>
+    <label>Repítela
+      <input type="password" name="password2" autocomplete="new-password" minlength="10" required>
+    </label>
+    <p class="error" id="err"></p>
+    <button id="btn">Crear mi acceso</button>
+  </form>
+  <script>
+    // Invitación de un solo uso (P-09): el token va después de "#" (no viaja en la dirección al servidor)
+    const f = document.getElementById('f'), err = document.getElementById('err'), btn = document.getElementById('btn');
+    const token = location.hash.slice(1);
+    (async () => {
+      const r = await fetch('/api/invite/' + encodeURIComponent(token));
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { err.textContent = d.error || 'Invitación inválida'; btn.disabled = true; f.password.disabled = f.password2.disabled = true; return; }
+      document.getElementById('sub').textContent = `Te invitaron a HermesWeb (${d.host})`;
+      document.getElementById('who').textContent = `${d.name} · usuario «${d.login}» · ${d.role}`;
+      localStorage.setItem('hermes.login', d.login);
+      f.password.focus();
+    })();
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      err.textContent = '';
+      if (f.password.value !== f.password2.value) { err.textContent = 'Las contraseñas no coinciden'; return; }
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/invite/' + encodeURIComponent(token), {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: f.password.value }),
+        });
+        if (r.ok) return location.replace('/');
+        err.textContent = (await r.json()).error || 'Error';
+      } catch { err.textContent = 'No se pudo conectar con el servidor'; }
+      btn.disabled = false;
+    });
+  </script>
+</body>
+</html>

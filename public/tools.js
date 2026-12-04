@@ -1,6 +1,7 @@
 import * as termfont from '/termfont.js';
 import * as push from '/push.js';
 import * as machinesUi from '/machines.js';
+import * as usersUi from '/users.js';
 // Herramientas de HermesWeb: barra de teclas para Claude, pantalla completa, cambios (git),
 // uso y costo, ajustes (instalar app, avisos, respaldos) y otras máquinas.
 const $ = s => document.querySelector(s);
@@ -232,6 +233,7 @@ export async function openSettings() {
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   const f = termfont.get();
   body.innerHTML = `
+    <section id="st-account"><h3>Mi cuenta</h3><p class="muted small">Cargando…</p></section>
     <section><h3>Terminal</h3>
       <div class="font-row">
         <select id="st-font">${termfont.FONTS.map(x => `<option value="${x.id}"${x.id === f.font ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
@@ -272,19 +274,20 @@ export async function openSettings() {
       <p>${s.notify.length ? `Equipos y canales activos: ${s.notify.map(c => c === 'push' ? `${s.pushCount} equipo${s.pushCount === 1 ? '' : 's'}` : c).join(' + ')} <button id="st-test">Enviar prueba</button>` : 'Ningún equipo tiene los avisos activados.'}</p>
       ${perm === 'default' && !push.supported() ? '<p><button id="st-perm">Activar avisos del navegador</button> <span class="muted small">(solo mientras la página está abierta)</span></p>' : ''}
     </section>
-    <section id="st-machines"><h3>Máquinas</h3><p class="muted small">Cargando…</p></section>
-    <section><h3>Claude Code y adjuntos</h3>
+    <section id="st-users" class="owner-only"><h3>Usuarios</h3><p class="muted small">Cargando…</p></section>
+    <section id="st-machines" class="owner-only"><h3>Máquinas</h3><p class="muted small">Cargando…</p></section>
+    <section class="owner-only"><h3>Claude Code y adjuntos</h3>
       <p>Login de Claude en esta máquina: ${!s.login ? 'no se pudo leer.' : s.login.expired ? '<b class="error">venció</b> — ejecuta <code>/login</code> en una sesión.'
         : `vence el ${new Date(s.login.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (en ${Math.ceil(s.login.daysLeft)} día${Math.ceil(s.login.daysLeft) > 1 ? 's' : ''})${s.login.warn ? ' — <b>ejecuta <code>/login</code> en una sesión</b>' : ''}.`}</p>
       <p class="muted small">Avisa aquí y en los avisos del celular cuando faltan pocos días.</p>
       <p>Archivos adjuntos: ${s.uploadDays > 0 ? `se borran solos a los ${s.uploadDays} días.` : 'no se borran nunca.'}</p>
     </section>
-    <section><h3>Respaldos de sesiones guardadas</h3>
+    <section class="owner-only"><h3>Respaldos de sesiones guardadas</h3>
       <p>${s.backups.total ? `${s.backups.total} respaldo${s.backups.total > 1 ? 's' : ''} (uno por día, se guardan 14). Último: <code>${esc(s.backups.list[0].file)}</code> · hace ${agoMs(s.backups.list[0].mtime)}` : 'Todavía no hay respaldos.'}</p>
       <p class="muted small mono">${esc(ctx.pretty(s.backups.dir))}</p>
       <div class="row-actions"><button id="st-backup">Respaldar ahora</button></div>
     </section>
-    ${s.peers.length ? `<section><h3>Otras máquinas</h3><p>${s.peers.map(p => `<a class="peer" href="${esc(p.url)}">${esc(p.name)} ↗</a>`).join(' ')}</p></section>` : ''}
+    ${s.peers.length ? `<section class="owner-only"><h3>Otras máquinas</h3><p>${s.peers.map(p => `<a class="peer" href="${esc(p.url)}">${esc(p.name)} ↗</a>`).join(' ')}</p></section>` : ''}
     <p class="muted small">HermesWeb ${esc(s.version)} · ${esc(s.host)}${s.docker ? ' · Docker' : ''}</p>`;
   const preview = () => {
     const g = termfont.get();
@@ -328,7 +331,10 @@ export async function openSettings() {
     });
   };
   pushRow();
-  machinesUi.render($('#st-machines'));
+  // P-09: quien no es Owner ve solo su cuenta, la terminal, la app y sus avisos
+  if (s.limited) body.querySelectorAll('.owner-only').forEach(x => x.remove());
+  else { machinesUi.render($('#st-machines')); usersUi.renderUsers($('#st-users')); }
+  usersUi.renderAccount($('#st-account'));
   $('#st-perm')?.addEventListener('click', async () => { await Notification.requestPermission(); openSettings(); });
   $('#st-test')?.addEventListener('click', async e => {
     e.target.disabled = true;
@@ -336,7 +342,7 @@ export async function openSettings() {
     catch (err) { ctx.toast(err.message, true, 8000); }
     e.target.disabled = false;
   });
-  $('#st-backup').onclick = async () => {
+  if ($('#st-backup')) $('#st-backup').onclick = async () => {   // (solo el Owner ve los respaldos)
     try { const r = await api('/api/backup', { method: 'POST' }); ctx.toast(`Respaldo creado: ${r.file}`); openSettings(); }
     catch (err) { ctx.toast(err.message, true); }
   };
@@ -355,6 +361,7 @@ export async function loadPeers() {
 export function init(c) {
   ctx = c;
   machinesUi.init({ toast: (m, e, ms) => ctx.toast(m, e, ms), refresh: () => ctx.refresh?.() });
+  usersUi.init({ toast: (m, e, ms) => ctx.toast(m, e, ms) });
   initQuickbar();
   initScrollbar();
   updateQuickbar();

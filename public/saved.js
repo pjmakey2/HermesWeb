@@ -9,7 +9,7 @@ const KINDS = ['avance', 'decisión', 'problema', 'pendiente', 'nota'];
 const KIND_LABEL = { resume: '', new: 'sin iniciar', launcher: 'lanzador' };
 // P-07: guardadas de otra máquina; los cambios los aplica esa máquina según el permiso
 const RANK = { view: 0, control: 1, admin: 2 };
-const canDo = (s, perm) => !s?.machine || RANK[s.perm] >= RANK[perm];
+const canDo = (s, perm) => !s?.perm || RANK[s.perm] >= RANK[perm];   // sin perm: Owner en su máquina
 
 let ctx;                    // { onOpen(name), toast(msg, err), home }
 let data = { sessions: [], groups: [], counts: {} };

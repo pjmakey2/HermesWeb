@@ -5,7 +5,7 @@
 #   scripts/deploy.sh v0.2.0        un release concreto (también sirve para volver atrás)
 #   scripts/deploy.sh --status      versión desplegada y estado
 #   scripts/deploy.sh [vX.Y.Z] --managed   además, prepara la máquina para que la adopte un Owner (P-07)
-#   scripts/deploy.sh --managed-status | --managed-release
+#   scripts/deploy.sh --managed-status | --managed-release [Owner]
 #   scripts/deploy.sh --if-newer    solo si hay un release más nuevo que el desplegado (para el timer)
 #   scripts/deploy.sh --install-autodeploy [min]   timer que corre --if-newer cada N minutos (def. 10)
 #   scripts/deploy.sh --remove-autodeploy
@@ -36,7 +36,7 @@ args=()
 for a in "$@"; do [[ "$a" == --managed ]] && MANAGED=1 || args+=("$a"); done
 set -- "${args[@]+"${args[@]}"}"
 if [[ "${1:-}" == "--managed-status" || "${1:-}" == "--managed-release" ]]; then
-  exec docker exec hermesweb node scripts/managed.js "${1#--managed-}"
+  exec docker exec hermesweb node scripts/managed.js "${1#--managed-}" "${@:2}"
 fi
 
 if [[ "${1:-}" == "--status" ]]; then

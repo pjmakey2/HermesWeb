@@ -44,9 +44,10 @@ export async function checkPassword(auth, password) {
 const b64u = b => Buffer.from(b).toString('base64url');
 const sign = (auth, data) => createHmac('sha256', Buffer.from(auth.secret, 'base64')).update(data).digest('base64url');
 
-export function makeSessionCookie(auth, secure) {
+// extra: { u: id del usuario, v: su versión } (P-09). Cambiar la versión invalida la cookie.
+export function makeSessionCookie(auth, secure, extra = {}) {
   const exp = Date.now() + SESSION_DAYS * 864e5;
-  const payload = b64u(JSON.stringify({ exp, n: randomBytes(8).toString('hex') }));
+  const payload = b64u(JSON.stringify({ exp, n: randomBytes(8).toString('hex'), ...extra }));
   const value = `${payload}.${sign(auth, payload)}`;
   return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure ? '; Secure' : ''}`;
 }
@@ -54,6 +55,7 @@ export function makeSessionCookie(auth, secure) {
 export const clearSessionCookie = secure =>
   `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure ? '; Secure' : ''}`;
 
+// Devuelve el contenido de la cookie si es válida (truthy), o false
 export function validSession(auth, cookieHeader) {
   if (!auth) return false;
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(cookieHeader || '');
@@ -63,7 +65,7 @@ export function validSession(auth, cookieHeader) {
   const expected = Buffer.from(sign(auth, payload));
   const got = Buffer.from(sig);
   if (expected.length !== got.length || !timingSafeEqual(expected, got)) return false;
-  try { return JSON.parse(Buffer.from(payload, 'base64url').toString()).exp > Date.now(); }
+  try { const d = JSON.parse(Buffer.from(payload, 'base64url').toString()); return d.exp > Date.now() ? d : false; }
   catch { return false; }
 }
 
