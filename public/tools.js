@@ -178,23 +178,32 @@ function splitDiff(text) {
 }
 
 // ---------- uso y costo ----------
+let usMachine = '';   // P-07: '' = esta máquina, o el id de una máquina administrada
 export async function openUsage() {
   const dlg = $('#dlg-usage');
   if (!dlg.open) dlg.showModal();
-  $('#us-host').textContent = ctx.host() ? `· ${ctx.host()}` : '';
   const body = $('#us-body');
-  if (!body.dataset.loaded) body.innerHTML = '<p class="muted">Leyendo los transcripts de Claude Code (la primera vez tarda unos segundos)…</p>';
+  let ms = [];
+  try { ms = (await api('/api/machines')).machines.filter(m => !m.paused); } catch {}
+  if (usMachine && !ms.some(m => m.id === usMachine)) usMachine = '';
+  const mName = usMachine ? ms.find(m => m.id === usMachine).name : ctx.host();
+  $('#us-host').innerHTML = ms.length
+    ? `· <select id="us-machine"><option value="">${esc(ctx.host() || 'Esta máquina')}</option>${ms.map(m => `<option value="${esc(m.id)}" ${m.id === usMachine ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`
+    : ctx.host() ? `· ${esc(ctx.host())}` : '';
+  $('#us-machine')?.addEventListener('change', e => { usMachine = e.target.value; body.dataset.loaded = ''; openUsage(); });
+  if (!body.dataset.loaded) body.innerHTML = `<p class="muted">Leyendo los transcripts de Claude Code${usMachine ? ` en ${esc(mName)}` : ''} (la primera vez tarda unos segundos)…</p>`;
   let u;
-  try { u = await api('/api/usage?days=30'); }
+  try { u = await api('/api/usage?days=30' + (usMachine ? '&machine=' + encodeURIComponent(usMachine) : '')); }
   catch (e) { body.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
   body.dataset.loaded = '1';
   const card = (label, b) => `<div class="us-card"><span>${label}</span><b>${money(b.cost)}</b>
-    <small>${tokens(b.output)} tokens de salida · ${tokens(b.input + b.cache_read + b.cache_write)} de entrada · ${b.messages} respuestas</small></div>`;
+    ${b.messages !== undefined ? `<small>${tokens(b.output)} tokens de salida · ${tokens(b.input + b.cache_read + b.cache_write)} de entrada · ${b.messages} respuestas</small>` : ''}</div>`;
   const days = [...u.days].reverse();
   const max = Math.max(...days.map(d => d.cost), 0.01);
   body.innerHTML = `
-    <div class="us-cards">${card('Hoy', u.today)}${card('Últimos 7 días', u.week)}${card('Últimos 30 días', u.month)}</div>
-    <div class="us-chart" role="img" aria-label="Costo por día">${days.map(d => {
+    ${u.partial ? `<p class="alert info">En ${esc(mName)} solo se comparten algunas carpetas: estos números suman únicamente esas sesiones.</p>` : ''}
+    <div class="us-cards">${card('Hoy', u.today)}${u.week ? card('Últimos 7 días', u.week) : ''}${card('Últimos 30 días', u.month)}</div>
+    <div class="us-chart" role="img" aria-label="Costo por día" ${days.length ? '' : 'hidden'}>${days.map(d => {
       const h = Math.round((d.cost / max) * 100), wd = new Date(d.date + 'T12:00').getDay();
       return `<div class="bar${wd === 0 || wd === 6 ? ' we' : ''}" title="${esc(d.date)}: ${money(d.cost)} · ${tokens(d.output)} tokens de salida"><i style="height:${h}%"></i><span>${Number(d.date.slice(8))}</span></div>`;
     }).join('')}</div>

@@ -40,7 +40,7 @@ async function loadSaved() {
   const list = (await r.json()).sessions;
   list.sort((a, b) => (b.pinned - a.pinned) || (b.last_activity || 0) - (a.last_activity || 0));
   return list.map(s => ({
-    key: 'saved:' + s.name, title: s.name,
+    key: 'saved:' + s.name, title: s.machine ? `${s.rname} · ${s.machineName}` : s.name,
     sub: [s.title, s.group, ctx.pretty(s.cwd)].filter(Boolean).join(' · '),
     state: s.live ? 'idle' : 'off', badge: s.live ? 'abierta' : s.pinned ? '★' : '',
     hay: `${s.name} ${s.title || ''} ${s.group || ''} ${s.cwd || ''} ${s.summary || ''}`,

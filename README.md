@@ -179,8 +179,13 @@ máquinas: tu laptop o, a futuro, las de los desarrolladores. Diseño completo:
 El permiso y el filtro los aplica la máquina administrada: lo no compartido nunca sale de ella. Allí
 se ve el cartel `🛡 Máquina administrada por …`, un `👁` en la sesión que estás mirando, y queda un
 registro de accesos (también visible desde *Editar → Registro de accesos*). Para dejar de compartir
-desde esa máquina: `scripts/deploy.sh --managed-release`. Todavía no van a otra máquina: adjuntar,
-cambios (git), guardar y uso/costo (etapas 2 y 3).
+desde esa máquina: `scripts/deploy.sh --managed-release`.
+
+Todo funciona también con las sesiones de la otra máquina, según el permiso: terminal, adjuntar,
+dictar, cambios (git), uso/costo (selector en `$ Uso`), y sus **sesiones guardadas** (marcadas con
+💻 y con filtro por máquina en «Guardadas»): abrirlas, editarlas, reseña e historia. Los cambios se
+guardan en esa máquina. Se puede dar otro permiso a una carpeta (`~/projects/Interno : ver`) y
+compartir por grupos de guardadas.
 
 Con `HERMES_PEERS="hp=https://hp.<tailnet>.ts.net"` siguen apareciendo, además, enlaces simples a otras máquinas.
 

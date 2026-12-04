@@ -81,7 +81,7 @@ function ago(ms) {
 function managedBanner() {
   const el = $('#managed-banner');
   if (!managedBy) { el.hidden = true; return; }
-  const what = managedBy.folders ? managedBy.folders.join(', ') : 'todas las sesiones';
+  const what = managedBy.folders ? [...managedBy.folders, ...(managedBy.groups || []).map(g => `grupo ${g}`)].join(', ') || 'nada por ahora' : 'todas las sesiones';
   el.textContent = `🛡 Máquina administrada por ${managedBy.name} · comparte: ${what} · permiso: ${managedBy.permLabel}`;
   el.hidden = false;
 }
@@ -215,8 +215,7 @@ function render() {
   for (const b of ['#btn-dictate', '#btn-upload', '#btn-diff', '#btn-copy', '#btn-rename', '#btn-kill']) $(b).disabled = !s;
   // P-07: según el permiso en la máquina dueña; adjuntar y cambios todavía no van a otra máquina
   if (s?.remote) {
-    $('#btn-dictate').disabled = !can(s, 'control');
-    $('#btn-upload').disabled = $('#btn-diff').disabled = true;
+    $('#btn-dictate').disabled = $('#btn-upload').disabled = !can(s, 'control');
     $('#btn-rename').disabled = $('#btn-kill').disabled = !can(s, 'admin');
   }
   // terminal de solo lectura cuando el permiso es "ver"
@@ -226,7 +225,7 @@ function render() {
   }
   tools.updateQuickbar();
   const sv = $('#btn-save-live');
-  sv.disabled = !s || !!s.remote || (!s.uuid && !s.saved);
+  sv.disabled = !s || (s.remote && !s.saved && !can(s, 'admin')) || (!s.uuid && !s.saved);
   sv.innerHTML = `★<span class="lbl"> ${s?.saved ? 'Ficha' : 'Guardar'}</span>`;
   sv.title = s?.saved ? `Ver la ficha de «${s.saved.name}»`
     : s?.uuid ? 'Guardar esta sesión en el catálogo (con su ID de conversación)'
@@ -246,9 +245,9 @@ function renderPicker(p, i) {
   if (p.picker.dataset.key === key) return;
   p.picker.dataset.key = key;
   p.picker.innerHTML = '';
-  const label = document.createElement('p');
-  label.textContent = free.length ? 'Elige una sesión para este panel' : 'Todas las sesiones ya están a la vista';
-  p.picker.appendChild(label);
+  const msg = document.createElement('p');
+  msg.textContent = free.length ? 'Elige una sesión para este panel' : 'Todas las sesiones ya están a la vista';
+  p.picker.appendChild(msg);
   for (const s of free) {
     const b = document.createElement('button');
     b.innerHTML = `<span class="dot ${stateOf(s)}"></span>`;
@@ -665,7 +664,7 @@ $('#btn-save-live').onclick = () => {
   const s = sessions.find(x => x.name === current);
   if (!s) return;
   if (s.saved) { setView('saved'); saved.show(s.saved.name); return; }
-  saved.openForm(null, { session_uuid: s.uuid, cwd: s.cwd, name: s.name, title: cleanTitle(s.title).replace(/^Claude Code$/, ''), session_live: true });
+  saved.openForm(null, { session_uuid: s.uuid, cwd: s.cwd, name: label(s), title: cleanTitle(s.title).replace(/^Claude Code$/, ''), session_live: true, machine: s.remote ? s.machine : undefined });
 };
 document.addEventListener('keydown', globalShortcut);
 

@@ -1,6 +1,6 @@
 # P-07 · Máquinas administradas (y base de P-09 · equipos)
 
-Estado: **diseño aprobado** (2026-12-04) · **etapa 1 hecha** (F-25, sin liberar) · etapas 2 y 3 pendientes
+Estado: **etapas 1, 2 y 3 hechas** (F-25 a F-27) · sigue P-09 (equipos)
 
 ## Idea
 
@@ -136,6 +136,22 @@ permisos y filtro, **pausar** (deja de verla sin perder la configuración), **re
 | Etapa | Incluye |
 |-------|---------|
 | **1** ✅ | Clave de adopción y modo administrado · agregar/editar/pausar/quitar máquinas · lista combinada y terminal reenviada · permisos ver/controlar/administrar · filtro por carpetas · crear/renombrar/cerrar remotos · avisos · registro de accesos · cartel 🛡 e indicador 👁 |
-| **2** | Lanzador y sesiones guardadas combinadas · selector de máquina en "+ Nueva" · permiso por sesión · filtro por grupos |
-| **3** | Adjuntar, dictado, cambios (git) y uso/costo para sesiones remotas |
+| **2** ✅ | Lanzador y sesiones guardadas combinadas (F-26) · selector de máquina en "+ Nueva" (F-25) · permiso por carpeta (en lugar de por sesión: los nombres de sesión cambian, la carpeta no) · compartir por grupos · editar guardadas remotas (F-27) |
+| **3** ✅ | Adjuntar, dictado, cambios (git), scroll del teléfono y uso/costo para sesiones remotas (F-27) |
 | **P-09** | Varios usuarios y roles en el central · conexión saliente de las máquinas hacia el central (sin exponerlas) |
+
+## Cómo está implementado el acceso del Owner (reglas)
+
+Para no duplicar código, la máquina administrada deja que el Owner use **su misma API local**
+(`/api/...`) pero solo a través de `/api/managed/local/…` y de una tabla de reglas
+(`RULES` en `lib/managed.js`): cada ruta permitida tiene un permiso mínimo y lo que se comprueba
+(que la sesión o la guardada esté compartida, o que la carpeta nueva lo esté). Lo que no está en la
+tabla no se puede pedir. Cada pedido que cambia algo queda en el registro de accesos.
+
+| Acción | Permiso mínimo |
+|--------|----------------|
+| Ver sesiones, guardadas, cambios (git), uso | ver |
+| Escribir en la terminal, pegar, adjuntar, dictar, scroll, reseña e historia de guardadas | controlar |
+| Crear/renombrar/cerrar sesiones, abrir/guardar/editar/fijar/archivar/eliminar guardadas | administrar |
+
+El permiso que cuenta es el de la carpeta de la sesión si tiene uno propio, si no el de la máquina.

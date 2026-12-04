@@ -7,6 +7,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const md = s => DOMPurify.sanitize(marked.parse(s || '', { breaks: true, gfm: true }));
 const KINDS = ['avance', 'decisión', 'problema', 'pendiente', 'nota'];
 const KIND_LABEL = { resume: '', new: 'sin iniciar', launcher: 'lanzador' };
+// P-07: guardadas de otra máquina; los cambios los aplica esa máquina según el permiso
+const RANK = { view: 0, control: 1, admin: 2 };
+const canDo = (s, perm) => !s?.machine || RANK[s.perm] >= RANK[perm];
 
 let ctx;                    // { onOpen(name), toast(msg, err), home }
 let data = { sessions: [], groups: [], counts: {} };
@@ -15,6 +18,7 @@ let sort = localStorage.getItem('hermes.savedSort') || 'group';
 let query = '';
 let selected = null;        // nombre de la sesión abierta en la ficha
 let detail = null;
+let machineFilter = localStorage.getItem('hermes.savedMachine') || '';   // '' todas · 'local' · id de máquina (P-07)
 const collapsed = new Set(JSON.parse(localStorage.getItem('hermes.savedCollapsed') || '[]'));
 
 // UUID v4 (crypto.randomUUID solo existe en contextos seguros: https o localhost)
@@ -61,6 +65,17 @@ export async function load() {
     const c = b.querySelector('.count');
     if (c) c.textContent = data.counts[b.dataset.status] || 0;
   });
+  // P-07: selector de máquina, solo si hay máquinas administradas
+  const sel = $('#sv-machine');
+  const ms = data.machines || [];
+  sel.hidden = !ms.length;
+  if (ms.length) {
+    if (machineFilter && machineFilter !== 'local' && !ms.some(m => m.id === machineFilter)) machineFilter = '';
+    sel.innerHTML = `<option value="">Todas las máquinas</option><option value="local">${esc(data.host || 'Esta máquina')}</option>` +
+      ms.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+    sel.value = machineFilter;
+  }
+  if (data.machineErrors?.length) console.warn('[guardadas]', data.machineErrors.join('; '));
   renderList();
   if (selected && !editing()) loadDetail(selected, false);
 }
@@ -69,28 +84,30 @@ export async function load() {
 const editing = () => !!document.getElementById('sd-summary-text') || (document.getElementById('sd-entry-form') && !document.getElementById('sd-entry-form').hidden);
 
 function row(s) {
+  const many = !!data.machines?.length;
   const badges = [
+    many ? `<span class="badge machine ${s.machine ? 'remote' : ''}" title="${s.machine ? `Guardada en ${esc(s.machineName)}: se abre allá` : 'Guardada en esta máquina'}">💻 ${esc(s.machine ? s.machineName : data.host || 'esta')}</span>` : '',
     s.live ? `<span class="badge live" title="Abierta ahora en la terminal «${esc(s.live)}»">● abierta</span>` : '',
     KIND_LABEL[s.kind] ? `<span class="badge ${s.kind}" title="${s.kind === 'new' ? 'Todavía no hay conversación con este ID en esta máquina: «Abrir» la crea' : 'Abre una conversación nueva cada vez'}">${KIND_LABEL[s.kind]}</span>` : '',
     s.status === 'archived' ? '<span class="badge">archivada</span>' : '',
   ].join('');
   return `
     <div class="sv-row ${s.name === selected ? 'on' : ''}" data-name="${esc(s.name)}" tabindex="0">
-      <button class="star ${s.pinned ? 'on' : ''}" data-act="pin" title="${s.pinned ? 'Quitar de fijadas' : 'Fijar arriba'}">★</button>
+      ${!canDo(s, 'admin') ? '<span class="star"></span>' : `<button class="star ${s.pinned ? 'on' : ''}" data-act="pin" title="${s.pinned ? 'Quitar de fijadas' : 'Fijar arriba'}${s.machine ? ` (en ${esc(s.machineName)})` : ''}">★</button>`}
       <div class="sv-main">
-        <div class="sv-name"><span class="mono">${esc(s.name)}</span>${badges}</div>
+        <div class="sv-name"><span class="mono">${esc(s.rname || s.name)}</span>${badges}</div>
         <div class="sv-sub">${esc(s.title || s.transcript?.title || 'Sin título')}</div>
       </div>
       <div class="sv-cwd mono" title="${esc(s.cwd)}">${esc(short(s.cwd) || '—')}</div>
       <div class="sv-when" title="Última actividad">${ago(s.last_activity)}</div>
       <div class="sv-n" title="Entradas de historia">${s.n_entries ? `${s.n_entries} ✎` : ''}</div>
-      <button class="open" data-act="open" title="${s.live ? 'Ir a la terminal' : 'Abrir en una terminal'}">${s.live ? '↗ Ir' : '▶ Abrir'}</button>
+      <button class="open" data-act="open" ${s.machine && !s.live && s.perm !== 'admin' ? `disabled title="Para abrirla allá necesitas permiso «administrar» en ${esc(s.machineName)}"` : `title="${s.live ? 'Ir a la terminal' : s.machine ? `Abrir en una terminal de ${esc(s.machineName)}` : 'Abrir en una terminal'}"`}>${s.live ? '↗ Ir' : '▶ Abrir'}</button>
     </div>`;
 }
 
 function renderList() {
   const box = $('#sv-items');
-  const list = [...data.sessions];
+  const list = data.sessions.filter(s => !machineFilter || (machineFilter === 'local' ? !s.machine : s.machine === machineFilter));
   if (!list.length) {
     box.innerHTML = `<div class="sv-empty">${query
       ? `<h3>Sin resultados para «${esc(query)}»</h3><p>Prueba con otro término o cambia de pestaña.</p>`
@@ -109,6 +126,12 @@ function renderList() {
     for (const s of rest) { const k = s.group_id ?? 0; if (!by.has(k)) by.set(k, []); by.get(k).push(s); }
     for (const g of data.groups) if (by.has(g.id)) sections.push({ key: 'g' + g.id, title: g.path, icon: g.icon, items: by.get(g.id).sort(byAct) });
     if (by.has(0)) sections.push({ key: 'g0', title: 'Sin grupo', items: by.get(0).sort(byAct) });
+    // guardadas de otras máquinas: una sección por máquina y grupo
+    for (const [k, items] of by) {
+      if (typeof k !== 'string' || !k.startsWith('m:')) continue;
+      const s0 = items[0];
+      sections.push({ key: k, title: `💻 ${s0.machineName} · ${s0.group || 'Sin grupo'}`, icon: s0.group_icon, items: items.sort(byAct) });
+    }
   } else {
     sections.push({ key: 'all', title: sort === 'name' ? 'Por nombre' : 'Por actividad', items: rest.sort(sort === 'name' ? byName : byAct) });
   }
@@ -154,20 +177,21 @@ function renderDetail() {
   el.innerHTML = `
     <header class="sd-head">
       <div class="min0">
-        <h2 class="mono">${esc(s.name)}</h2>
+        <h2 class="mono">${esc(s.rname || s.name)}${s.machine ? ` <span class="badge machine remote">💻 ${esc(s.machineName)}</span>` : ''}</h2>
         <p class="sd-title">${esc(s.title || t?.title || 'Sin título')}</p>
       </div>
       <button class="icon" data-act="close" title="Cerrar ficha (Esc)">×</button>
     </header>
     <div class="sd-actions">
-      <button class="primary" data-act="open">${s.live ? `↗ Ir a «${esc(s.live)}»` : '▶ Abrir en terminal'}</button>
+      <button class="primary" data-act="open" ${s.machine && !s.live && s.perm !== 'admin' ? 'disabled' : ''}>${s.live ? `↗ Ir a «${esc(s.live.replace(/^[^:]*:/, ''))}»` : s.machine ? `▶ Abrir en ${esc(s.machineName)}` : '▶ Abrir en terminal'}</button>
       <button data-act="copy-cmd" title="${esc(s.command)}">Copiar comando</button>
-      <button data-act="pin" class="${s.pinned ? 'on' : ''}">${s.pinned ? '★ Fijada' : '☆ Fijar'}</button>
+      ${!canDo(s, 'admin') ? '' : `<button data-act="pin" class="${s.pinned ? 'on' : ''}">${s.pinned ? '★ Fijada' : '☆ Fijar'}</button>
       <button data-act="edit">Editar</button>
       <button data-act="archive">${s.status === 'archived' ? 'Reactivar' : 'Archivar'}</button>
-      <button data-act="delete" class="danger">Eliminar</button>
+      <button data-act="delete" class="danger">Eliminar</button>`}
     </div>
-    ${p.cwdMissing ? `<div class="alert">El directorio <code>${esc(s.cwd)}</code> no existe en esta máquina: se abrirá en tu home.</div>` : ''}
+    ${s.machine ? `<div class="alert info">Guardada en <b>${esc(s.machineName)}</b>: se abre y se modifica allá. Tu permiso: <b>${{ view: 'ver', control: 'controlar', admin: 'administrar' }[s.perm]}</b>${s.perm === 'view' ? ' (solo lectura)' : s.perm === 'control' ? ' (reseña e historia)' : ''}.</div>` : ''}
+    ${p.cwdMissing && !s.machine ? `<div class="alert">El directorio <code>${esc(s.cwd)}</code> no existe en esta máquina: se abrirá en tu home.</div>` : ''}
 
     <div class="sd-card">
       <dl class="meta">
@@ -204,6 +228,8 @@ function renderDetail() {
         </li>`).join('')}</ol>`
         : `<p class="muted small">Sin historia todavía. Desde la sesión: <code>hcw log -t "Título" &lt;&lt;'EOF' … EOF</code></p>`}
     </div>`;
+  // guardada de otra máquina: solo lectura aquí (se edita en el HermesWeb de esa máquina)
+  if (!canDo(s, 'control')) el.querySelectorAll('[data-act="edit-summary"], [data-act="new-entry"], [data-act="edit-entry"]').forEach(b => b.remove());
 }
 
 function entryForm(e = null) {
@@ -290,8 +316,10 @@ async function act(action, name, target) {
 // ---------- formulario ----------
 let formSession = null;   // null = alta
 let knownUuid = '';       // uuid de una conversación que ya existe (descubierta / en vivo)
+let formMachine = null;   // P-07: id de la máquina donde se guarda (null = esta)
+let formGroups = null;    // grupos de esa máquina
 function groupOptions(sel) {
-  return `<option value="">— Sin grupo —</option>` + data.groups.map(g =>
+  return `<option value="">— Sin grupo —</option>` + (formGroups || data.groups).map(g =>
     `<option value="${g.id}" ${g.id === sel ? 'selected' : ''}>${'  '.repeat(g.depth)}${g.depth ? '└ ' : ''}${esc(g.name)}</option>`).join('');
 }
 
@@ -302,17 +330,28 @@ function knownDirs() {
   return [...dirs].sort();
 }
 
-export function openForm(s = null, prefill = {}) {
+export async function openForm(s = null, prefill = {}) {
   formSession = s;
+  formMachine = s?.machine || prefill.machine || null;
+  formGroups = null;
+  if (formMachine) {
+    try {
+      const r = await fetch(`/api/machines/${encodeURIComponent(formMachine)}/saved-groups`);
+      formGroups = await r.json();
+      if (!r.ok) throw new Error(formGroups.error || `HTTP ${r.status}`);
+    }
+    catch (e) { ctx.toast(`Grupos de la máquina: ${e.message}`, true); formGroups = []; }
+  }
   knownUuid = s?.kind === 'resume' ? s.session_uuid : prefill.session_uuid || '';
   const f = $('#form-saved');
   f.reset();
   $('#fs-error').textContent = '';
-  $('#fs-title').textContent = s ? `Editar «${s.name}»` : 'Nueva sesión guardada';
-  f.group_id.innerHTML = groupOptions(s?.group_id ?? prefill.group_id ?? null);
+  const where = formMachine ? ` — en ${(data.machines || []).find(m => m.id === formMachine)?.name || s?.machineName || formMachine}` : '';
+  $('#fs-title').textContent = (s ? `Editar «${s.rname || s.name}»` : 'Nueva sesión guardada') + where;
+  f.group_id.innerHTML = groupOptions(formMachine ? s?.rgroup_id ?? null : s?.group_id ?? prefill.group_id ?? null);
   $('#fs-dirs').innerHTML = knownDirs().map(d => `<option value="${esc(d)}">`).join('');
   const v = { ...(s || {}), ...prefill };
-  f.name.value = v.name || '';
+  f.name.value = v.rname || v.name || '';
   f.title.value = v.title || '';
   f.cwd.value = v.cwd ? short(v.cwd) : '';
   f.start_prompt.value = v.start_prompt || '';
@@ -360,7 +399,9 @@ async function submitForm(e) {
   try {
     let r;
     if (formSession) r = await api('PATCH', '/' + encodeURIComponent(formSession.name), body);
-    else r = await api('POST', '/', { ...body, open: f.open.checked });
+    else r = await api('POST', '/', { ...body, open: f.open.checked, ...(formMachine ? { machine: formMachine } : {}) });
+    // guardada en otra máquina: los nombres que devuelve son los de allá
+    if (formMachine) { r = { ...r, name: `${formMachine}:${r.name}`, tmux: r.tmux ? { ...r.tmux, name: `${formMachine}:${r.tmux.name}` } : r.tmux }; }
     $('#dlg-saved').close();
     ctx.toast(formSession ? 'Cambios guardados' : `«${r.name}» guardada`);
     selected = r.name;
@@ -396,6 +437,7 @@ async function discover() {
 export function init(options) {
   ctx = options;
   $('#sv-sort').value = sort;
+  $('#sv-machine').onchange = e => { machineFilter = e.target.value; localStorage.setItem('hermes.savedMachine', machineFilter); renderList(); };
   $('#sv-sort').onchange = e => { sort = e.target.value; localStorage.setItem('hermes.savedSort', sort); renderList(); };
   document.querySelectorAll('#sv-status button').forEach(b => b.onclick = () => { status = b.dataset.status; load(); });
   let qTimer;

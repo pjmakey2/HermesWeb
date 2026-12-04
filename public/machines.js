@@ -28,7 +28,7 @@ export async function render(el) {
     return `<div class="machine-row">
       <div class="m-main"><div class="m-name">${esc(m.name)} <span class="muted small">${esc(m.remote?.name || '')} · ${esc(m.permLabel)}</span></div>
         <div class="m-sub ${m.status === 'error' && !m.paused ? 'bad' : ''}">${esc(st)}</div>
-        <div class="m-sub">Comparte: ${m.folders ? (m.folders.length ? esc(m.folders.join(', ')) : 'ninguna sesión') : 'todas las sesiones'}${m.remote?.version ? ' · ' + esc(m.remote.version) : ''}</div></div>
+        <div class="m-sub">Comparte: ${m.folders ? ([...m.folders.map(f => f + (m.perms?.[f] ? ` (${PERM_WORD[m.perms[f]]})` : '')), ...(m.groups || []).map(g => `grupo ${g}`)].join(', ') || 'ninguna sesión') : 'todas las sesiones'}${m.remote?.version ? ' · ' + esc(m.remote.version) : ''}</div></div>
       <button data-edit="${esc(m.id)}">Editar</button></div>`;
   }).join('');
   el.innerHTML = `<h3>Máquinas</h3>
@@ -51,18 +51,27 @@ function dialog() {
   return dlg;
 }
 
+// carpeta con permiso propio: "~/projects/Interno : ver"
+const PERM_WORD = { view: 'ver', control: 'controlar', admin: 'administrar' };
+const WORD_PERM = { ver: 'view', controlar: 'control', administrar: 'admin' };
+const folderLines = g => (g.folders || []).map(f => g.perms?.[f] ? `${f} : ${PERM_WORD[g.perms[f]]}` : f).join('\n');
+
 // permiso + qué compartir + avisos (lo mismo al agregar y al editar)
-function grantFields(g = {}, folderHints = []) {
-  const mode = !g.folders ? 'all' : g.folders.length ? 'folders' : 'none';
+function grantFields(g = {}, folderHints = [], groupHints = []) {
+  const mode = !g.folders ? 'all' : (g.folders.length || g.groups?.length) ? 'folders' : 'none';
   return `
     <fieldset><legend>Permiso sobre las sesiones compartidas</legend>
       ${PERMS.map(([v, t, d]) => `<label class="radio"><input type="radio" name="perm" value="${v}" ${(g.perm || 'view') === v ? 'checked' : ''}> <b>${t}</b> <small>— ${d}</small></label>`).join('')}
     </fieldset>
     <fieldset><legend>Qué sesiones se comparten</legend>
       <label class="radio"><input type="radio" name="share" value="all" ${mode === 'all' ? 'checked' : ''}> Todas</label>
-      <label class="radio"><input type="radio" name="share" value="folders" ${mode === 'folders' ? 'checked' : ''}> Solo las de estas carpetas (una por línea):</label>
-      <textarea name="folders" rows="3" placeholder="~/projects/ClienteX">${esc((g.folders || []).join('\n'))}</textarea>
+      <label class="radio"><input type="radio" name="share" value="folders" ${mode === 'folders' ? 'checked' : ''}> Solo una selección:</label>
+      <label class="small">Carpetas (una por línea; para otro permiso, por ejemplo «~/projects/Interno : ver»)
+        <textarea name="folders" rows="3" placeholder="~/projects/ClienteX&#10;~/projects/Interno : ver">${esc(folderLines(g))}</textarea></label>
       ${folderHints.length ? `<p class="muted small">Carpetas con sesiones ahora: ${folderHints.map(f => `<a href="#" data-folder="${esc(f)}">${esc(f)}</a>`).join(' · ')}</p>` : ''}
+      <label class="small">Grupos de sesiones guardadas (uno por línea; incluye sus subgrupos)
+        <textarea name="groups" rows="2" placeholder="Clientes / ClienteX">${esc((g.groups || []).join('\n'))}</textarea></label>
+      ${groupHints.length ? `<p class="muted small">Grupos en esa máquina: ${groupHints.map(x => `<a href="#" data-group="${esc(x)}">${esc(x)}</a>`).join(' · ')}</p>` : ''}
       <label class="radio"><input type="radio" name="share" value="none" ${mode === 'none' ? 'checked' : ''}> Ninguna por ahora</label>
       <p class="muted small">El filtro y el permiso los aplica la otra máquina: lo no compartido nunca sale de ella.</p>
     </fieldset>
@@ -70,17 +79,28 @@ function grantFields(g = {}, folderHints = []) {
 }
 function readGrant(f) {
   const share = f.share.value;
-  const folders = f.folders.value.split('\n').map(x => x.trim()).filter(Boolean);
-  if (share === 'folders' && !folders.length) throw new Error('Escribe al menos una carpeta (o elige "Todas" / "Ninguna")');
-  return { perm: f.perm.value, folders: share === 'all' ? null : share === 'none' ? [] : folders, notify: f.notify.checked };
+  const folders = [], perms = {};
+  for (const line of f.folders.value.split('\n').map(x => x.trim()).filter(Boolean)) {
+    const m = /^(.*?)\s*:\s*(ver|controlar|administrar)$/i.exec(line);
+    const dir = (m ? m[1] : line).trim();
+    if (!/^(~|\/)/.test(dir)) throw new Error(`«${dir}» no es una carpeta (debe empezar con ~ o /)`);
+    folders.push(dir);
+    if (m) perms[dir] = WORD_PERM[m[2].toLowerCase()];
+  }
+  const groups = f.groups.value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (share === 'folders' && !folders.length && !groups.length) throw new Error('Escribe al menos una carpeta o un grupo (o elige "Todas" / "Ninguna")');
+  return share === 'all' ? { perm: f.perm.value, folders: null, groups: [], perms, notify: f.notify.checked }
+    : share === 'none' ? { perm: f.perm.value, folders: [], groups: [], perms: {}, notify: f.notify.checked }
+    : { perm: f.perm.value, folders, groups, perms, notify: f.notify.checked };
 }
 function wireHints(f) {
-  f.querySelectorAll('[data-folder]').forEach(a => a.onclick = e => {
-    e.preventDefault();
-    const cur = f.folders.value.split('\n').map(x => x.trim()).filter(Boolean);
-    if (!cur.includes(a.dataset.folder)) f.folders.value = [...cur, a.dataset.folder].join('\n');
+  const add = (field, v) => {
+    const cur = f[field].value.split('\n').map(x => x.trim()).filter(Boolean);
+    if (!cur.includes(v)) f[field].value = [...cur, v].join('\n');
     f.share.value = 'folders';
-  });
+  };
+  f.querySelectorAll('[data-folder]').forEach(a => a.onclick = e => { e.preventDefault(); add('folders', a.dataset.folder); });
+  f.querySelectorAll('[data-group]').forEach(a => a.onclick = e => { e.preventDefault(); add('groups', a.dataset.group); });
 }
 
 export function openAdd(done) {
@@ -105,7 +125,7 @@ export function openAdd(done) {
         <div class="probe-card">✓ <b>${esc(p.name)}</b> · ${esc(p.hostname)} · ${esc(p.platform)} · HermesWeb ${esc(p.version)}<br>
           <span class="muted">${p.sessions} ${p.sessions === 1 ? 'sesión abierta' : 'sesiones abiertas'}</span></div>
         <label>Nombre en tu barra lateral <input name="name" value="${esc(p.name)}" maxlength="40"></label>
-        ${grantFields({ perm: 'view', folders: [] }, p.folders)}`;
+        ${grantFields({ perm: 'view', folders: [] }, p.folders, p.groups || [])}`;
       wireHints(f);
       dlg.querySelector('#mc-ok').disabled = false;
     } catch (x) { err(x.message); }
@@ -126,13 +146,15 @@ export function openAdd(done) {
   f.url.focus();
 }
 
-export function openEdit(m, done) {
+export async function openEdit(m, done) {
   const dlg = dialog();
+  let groupHints = [];
+  try { const r = await fetch(`/api/machines/${encodeURIComponent(m.id)}/saved-groups`); if (r.ok) groupHints = (await r.json()).map(g => g.path); } catch {}
   dlg.innerHTML = `<form method="dialog" id="mc-form">
     <h2>${esc(m.name)}</h2>
     <p class="muted small">${esc(m.url)} · ${esc(m.remote?.name || '')} ${esc(m.remote?.version || '')}</p>
     <label>Nombre en tu barra lateral <input name="name" value="${esc(m.name)}" maxlength="40"></label>
-    ${grantFields({ perm: m.perm, folders: m.folders, notify: m.notify })}
+    ${grantFields({ perm: m.perm, folders: m.folders, groups: m.groups, perms: m.perms, notify: m.notify }, [], groupHints)}
     <div class="row-actions">
       <button type="button" id="mc-pause">${m.paused ? 'Reanudar' : 'Pausar'}</button>
       <button type="button" id="mc-log">Registro de accesos</button>
@@ -143,6 +165,7 @@ export function openEdit(m, done) {
     <menu><button value="cancel" formnovalidate>Cerrar</button><button value="ok" class="primary">Guardar</button></menu>
   </form>`;
   const f = dlg.querySelector('form');
+  wireHints(f);
   const err = x => { dlg.querySelector('#mc-error').textContent = x || ''; };
   const after = msg => { ctx.toast(msg); ctx.refresh(); done?.(); };
   dlg.querySelector('#mc-pause').onclick = async () => {
@@ -155,7 +178,7 @@ export function openEdit(m, done) {
     try {
       const { entries } = await api(`/api/machines/${m.id}/log`);
       const what = e => ({ adopt: 'adoptó la máquina', grant: `cambió el permiso (${e.perm})`, open: `abrió ${e.session} (${e.mode})`, close: `cerró ${e.session}${e.wrote ? ' — escribió' : ''}`,
-        paste: `pegó en ${e.session}`, create: `creó ${e.session}`, rename: `renombró ${e.session} → ${e.to}`, kill: `cerró la sesión ${e.session}`, release: 'liberó la máquina' }[e.action] || e.action);
+        paste: `pegó en ${e.session}`, 'open-saved': `abrió la guardada ${e.saved} (${e.session})`, api: `${e.method} ${e.path}`, create: `creó ${e.session}`, rename: `renombró ${e.session} → ${e.to}`, kill: `cerró la sesión ${e.session}`, release: 'liberó la máquina' }[e.action] || e.action);
       box.innerHTML = `<div class="log-list">${entries.map(e => `<div>${esc(new Date(e.ts).toLocaleString())} · ${esc(e.owner || e.by || '')} ${esc(what(e))}</div>`).join('') || '<div>Sin registros.</div>'}</div>`;
     } catch (x) { box.innerHTML = ''; err(x.message); }
   };

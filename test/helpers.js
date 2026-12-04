@@ -48,7 +48,8 @@ function fakeCredentials(file) {
 export function startServer(port, extraEnv = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-test-'));
   const env = {
-    ...process.env, HERMES_DEV_DIR: path.join(dir, 'dev'), HERMES_HOST_LABEL: 'TEST',
+    // bash: los tests no deben depender de tu zsh (oh-my-zsh a veces pregunta algo al arrancar)
+    ...process.env, SHELL: '/bin/bash', HERMES_DEV_DIR: path.join(dir, 'dev'), HERMES_HOST_LABEL: 'TEST',
     CLAUDE_PROJECTS_DIR: fakeTranscripts(path.join(dir, 'claude')),
     HERMES_CLAUDE_CREDENTIALS: fakeCredentials(path.join(dir, 'credentials.json')), ...extraEnv,
   };

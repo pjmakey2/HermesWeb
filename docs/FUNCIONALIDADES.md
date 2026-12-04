@@ -31,14 +31,17 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
 | F-15 | Fuente de la terminal, zoom (`Alt+=`/`-`/`0`, Ctrl+rueda) y tamaño por defecto por equipo | v0.4.0 | 2026-11-30 | ✅ | `public/termfont.js` |
 | F-16 | Adjuntar archivos (PDF, Word, Excel, audio, video, zip…): la ruta queda en el mensaje para Claude | v0.5.0 | 2026-12-04 | ✅ | `server.js`, `public/app.js` |
 | F-17 | Deploy automático también en otras máquinas por SSH (`HERMES_DEPLOY_HOSTS`; laptop configurada el 2026-11-30) | v0.2.0 | 2026-11-23 | ✅ | `scripts/release.sh` |
-| F-18 | Título de la barra superior: ruta del proyecto + ID de la sesión de Claude | — | 2026-12-04 | 🚧 | `public/app.js`, `public/style.css` |
-| F-19 | **Avisos push** del navegador: llegan al teléfono/laptop aunque HermesWeb esté cerrada, sin ntfy ni Telegram (ex P-01) | — | 2026-12-04 | 🚧 | `lib/push.js`, `public/push.js`, `public/sw.js` |
-| F-20 | **Dictado por voz** (🎤 / `Alt+M`): se transcribe en la máquina con faster-whisper y el texto queda en el mensaje, sin enviar (ex P-02) | — | 2026-12-04 | 🚧 | `lib/dictate.js`, `lib/whisper_worker.py`, `public/dictate.js` |
-| F-21 | Arranque de sesiones sin caracteres basura: el shell termina de iniciar (y hace sus preguntas, p. ej. dotenv) antes de correr `claude` (ex P-03) | — | 2026-12-04 | 🚧 | `lib/launch.js` |
-| F-22 | Limpieza automática de adjuntos de más de 30 días (`HERMES_UPLOAD_DAYS`) (ex P-04) | — | 2026-12-04 | 🚧 | `lib/cleanup.js` |
-| F-23 | Aviso de login de Claude por vencer: cartel arriba, aviso al celular una vez por día y fecha en Ajustes (ex P-05) | — | 2026-12-04 | 🚧 | `lib/claudeauth.js`, `public/app.js` |
-| F-24 | Costo del panel lateral correcto en sesiones largas o retomadas (ex P-06) | — | 2026-12-04 | 🚧 | `lib/usage.js` |
-| F-25 | **Máquinas administradas, etapa 1** (P-07): clave de adopción, agregar/editar/pausar/quitar máquinas, sesiones compartidas en la barra lateral, terminal reenviada, permisos ver/controlar/administrar, filtro por carpetas, avisos, registro de accesos, cartel 🛡 e indicador 👁 | — | 2026-12-04 | 🚧 | `lib/managed.js`, `lib/machines.js`, `public/machines.js`, `scripts/managed.js` |
+| F-18 | Título de la barra superior: ruta del proyecto + ID de la sesión de Claude | v0.6.0 | 2026-12-04 | ✅ | `public/app.js`, `public/style.css` |
+| F-19 | **Avisos push** del navegador: llegan al teléfono/laptop aunque HermesWeb esté cerrada, sin ntfy ni Telegram (ex P-01) | v0.6.0 | 2026-12-04 | ✅ | `lib/push.js`, `public/push.js`, `public/sw.js` |
+| F-20 | **Dictado por voz** (🎤 / `Alt+M`): se transcribe en la máquina con faster-whisper y el texto queda en el mensaje, sin enviar (ex P-02) | v0.6.0 | 2026-12-04 | ✅ | `lib/dictate.js`, `lib/whisper_worker.py`, `public/dictate.js` |
+| F-21 | Arranque de sesiones sin caracteres basura: el shell termina de iniciar (y hace sus preguntas, p. ej. dotenv) antes de correr `claude` (ex P-03) | v0.6.0 | 2026-12-04 | ✅ | `lib/launch.js` |
+| F-22 | Limpieza automática de adjuntos de más de 30 días (`HERMES_UPLOAD_DAYS`) (ex P-04) | v0.6.0 | 2026-12-04 | ✅ | `lib/cleanup.js` |
+| F-23 | Aviso de login de Claude por vencer: cartel arriba, aviso al celular una vez por día y fecha en Ajustes (ex P-05) | v0.6.0 | 2026-12-04 | ✅ | `lib/claudeauth.js`, `public/app.js` |
+| F-24 | Costo del panel lateral correcto en sesiones largas o retomadas (ex P-06) | v0.6.0 | 2026-12-04 | ✅ | `lib/usage.js` |
+| F-25 | **Máquinas administradas, etapa 1** (P-07): clave de adopción, agregar/editar/pausar/quitar máquinas, sesiones compartidas en la barra lateral, terminal reenviada, permisos ver/controlar/administrar, filtro por carpetas, avisos, registro de accesos, cartel 🛡 e indicador 👁 | v0.6.0 | 2026-12-04 | ✅ | `lib/managed.js`, `lib/machines.js`, `public/machines.js`, `scripts/managed.js` |
+| F-26 | **Máquinas administradas, etapa 2 (guardadas)**: las sesiones guardadas de las máquinas aparecen en «Guardadas» con su máquina (💻), filtro por máquina, sección por máquina, ficha de solo lectura y «Abrir en <máquina>» (permiso administrar); también en `Alt+Shift+J` | — | 2026-12-04 | 🚧 | `lib/saved.js`, `lib/managed.js`, `lib/machines.js`, `public/saved.js` |
+| F-27 | **Máquinas administradas, etapas 2 y 3 completas**: editar desde el Owner las guardadas de la máquina (fijar, editar, archivar, eliminar: administrar · reseña e historia: controlar), ★ Guardar una sesión remota, adjuntar archivos, cambios (git), scroll del teléfono y uso/costo de la máquina; permiso por carpeta (`carpeta : ver`) y compartir por grupos de guardadas | — | 2026-12-04 | 🚧 | `lib/managed.js` (reglas), `lib/machines.js`, `public/saved.js`, `public/machines.js` |
+| F-28 | Corrección: la lista «Elige una sesión para este panel» de un panel vacío fallaba (v0.6.0) | — | 2026-12-04 | 🚧 | `public/app.js` |
 
 ## Propuestas (backlog)
 
@@ -50,7 +53,7 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
 | P-04 | Limpieza automática de adjuntos viejos (p. ej. > 30 días) | `~/.cache/hermesweb/uploads` crece sin límite | Media | → F-22 |
 | P-05 | Aviso de login de Claude por vencer | Enterarse antes de que las sesiones fallen (*"login expires in 1 day"*) | Media | → F-23 |
 | P-06 | Corregir el costo del panel lateral en sesiones largas | El número no coincide con el real | Media | → F-24 |
-| P-07 | **Máquinas administradas**: el Owner agrega máquinas (la laptop, las de los desarrolladores) con una clave de adopción y ve/controla sus sesiones compartidas desde un solo HermesWeb. Diseño: [P-07-maquinas-administradas.md](P-07-maquinas-administradas.md) | Ver todo desde una sola página; base para el equipo | Alta | etapa 1 → F-25 · etapas 2 y 3 📋 |
+| P-07 | **Máquinas administradas**: el Owner agrega máquinas (la laptop, las de los desarrolladores) con una clave de adopción y ve/controla sus sesiones compartidas desde un solo HermesWeb. Diseño: [P-07-maquinas-administradas.md](P-07-maquinas-administradas.md) | Ver todo desde una sola página; base para el equipo | Alta | → F-25, F-26, F-27 (completa) |
 | P-08 | Búsqueda en el historial de todas las sesiones | Encontrar "¿en qué sesión hice X?" | Baja | 📋 |
 | P-09 | **HermesWeb para equipos**: varios usuarios con cuenta y rol (Owner, desarrollador…) en el central, y máquinas que se conectan solas al central sin exponerse. Ver el diseño de P-07 | Supervisar y ayudar a los desarrolladores | Media | 📋 |
 

@@ -19,8 +19,7 @@ import * as push from './lib/push.js';
 import * as dictate from './lib/dictate.js';
 import * as managed from './lib/managed.js';
 import * as machines from './lib/machines.js';
-import { userInfo } from 'node:os';
-import { DATA_DIR } from './lib/db.js';
+import { DATA_DIR, groupTree } from './lib/db.js';
 import { startCleanup, UPLOAD_DAYS } from './lib/cleanup.js';
 import { loginStatus, startLoginWatcher } from './lib/claudeauth.js';
 import {
@@ -224,12 +223,18 @@ const VERSION = process.env.HERMES_VERSION || 'dev';
 // P-07: API para el Owner de esta máquina (si está administrada). Va antes del login por cookie:
 // se autentica con la credencial del Owner (ver lib/managed.js).
 managed.configure({ configDir: CONFIG_DIR, dataDir: DATA_DIR });
+managed.setGroupResolver(uuid => savedR?.api.groupOfUuid(uuid) ?? null);
+let savedR;   // sesiones guardadas (se monta más abajo); el Owner también las ve
 app.use('/api/managed', managed.router({
   listSessions, createSession, renameSession, killSession, pasteText, version: VERSION, hostLabel: () => HOST_LABEL,
+  saved: () => savedR.api,
+  groups: () => groupTree(),
+  forward: (req, res) => app.handle(req, res, () => res.status(404).json({ error: 'No encontrado' })),
 }));
 
 app.use((req, res, next) => {
-  if (authed(req)) return next();
+  // req.hermesOwner: pedido del Owner de esta máquina, ya validado por lib/managed.js (credencial + reglas)
+  if (authed(req) || req.hermesOwner) return next();
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'No autenticado' });
   res.redirect('/login');
 });
@@ -252,10 +257,15 @@ app.use('/api/sessions/:name', (req, res, next) => {
   const p = machines.parse(full);
   if (!p) return res.status(404).json({ error: 'Máquina desconocida' });
   const sub = req.path === '/' ? '' : req.path;
-  const ok = (sub === '' && ['PATCH', 'DELETE'].includes(req.method)) || (sub === '/paste' && req.method === 'POST');
-  if (!ok) return res.status(501).json({ error: 'Esta acción todavía no está disponible para sesiones de otra máquina' });
-  machines.act(full, req.method, sub, req.body).then(d => res.json(d), e => res.status(e.status || 502).json({ error: e.message }));
+  const direct = (sub === '' && ['PATCH', 'DELETE'].includes(req.method)) || (sub === '/paste' && req.method === 'POST');
+  if (direct) return machines.act(full, req.method, sub, req.body).then(d => res.json(d), e => res.status(e.status || 502).json({ error: e.message }));
+  // el resto (cambios, scroll, adjuntar…) pasa por las reglas de la máquina
+  sendForward(res, p.m.id, req.method, `/local/sessions/${encodeURIComponent(p.name)}${sub}${query(req)}`, req);
 });
+const query = req => (req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '');
+function sendForward(res, id, method, p, req) {
+  machines.forward(id, method, p, req).then(r => res.status(r.status).json(r.data), e => res.status(e.status || 502).json({ error: e.message }));
+}
 
 app.get('/api/sessions', async (req, res) => {
   try {
@@ -276,7 +286,40 @@ app.get('/api/sessions', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
 });
 
-app.use('/api/saved', savedRouter({ tmux, listSessions, shell: SHELL }));
+// P-07 etapa 2: la lista incluye las guardadas compartidas de las máquinas administradas
+app.get('/api/saved', route(async req => {
+  const [local, remote] = await Promise.all([savedR.api.list(req.query), machines.savedLists(req.query)]);
+  return {
+    ...local,
+    sessions: [...local.sessions, ...remote.sessions],
+    counts: { ...local.counts, active: (local.counts.active || 0) + remote.counts.active, archived: (local.counts.archived || 0) + remote.counts.archived },
+    host: HOST_LABEL,
+    machines: machines.list().filter(m => !m.paused).map(m => ({ id: m.id, name: m.name, perm: m.perm })),
+    machineErrors: remote.errors,
+  };
+}));
+// guardada de otra máquina ("<máquina>:<nombre>"): ver la ficha y abrirla allá
+app.use('/api/saved/:ref', (req, res, next) => {
+  const full = req.params.ref;
+  if (!isRemote(full)) return next();
+  const sub = req.path === '/' ? '' : req.path;
+  const job = req.method === 'GET' && sub === '' ? machines.savedDetail(full)
+    : req.method === 'POST' && sub === '/open' ? machines.savedOpen(full) : null;
+  if (job) return job.then(d => res.json(d), e => res.status(e.status || 502).json({ error: e.message }));
+  // editar, fijar, archivar, eliminar, reseña e historia: los aplica la máquina, según el permiso
+  const [id, name] = machines.split(full) || [];
+  if (!id) return res.status(404).json({ error: 'Máquina desconocida' });
+  sendForward(res, id, req.method, `/local/saved/${encodeURIComponent(name)}${sub}`, req);
+});
+// guardar una sesión en otra máquina (★ Guardar sobre una sesión remota, o + Nueva con máquina)
+app.post('/api/saved', (req, res, next) => {
+  const id = req.body?.machine;
+  if (!id) return next();
+  delete req.body.machine;
+  sendForward(res, id, 'POST', '/local/saved', req);
+});
+app.get('/api/machines/:id/saved-groups', (req, res) => sendForward(res, req.params.id, 'GET', '/local/saved/groups', req));
+app.use('/api/saved', savedR = savedRouter({ tmux, listSessions, shell: SHELL }));
 
 // ---------- cambios (git) del directorio de una sesión ----------
 app.get('/api/sessions/:name/diff', async (req, res) => {
@@ -319,17 +362,20 @@ app.post('/api/sessions/:name/scroll', async (req, res) => {
 });
 
 // ---------- uso y costo ----------
-app.get('/api/usage', async (req, res) => {
+app.get('/api/usage', async (req, res, next) => {
+  // uso de una máquina administrada: ?machine=<id>
+  if (req.query.machine) return sendForward(res, String(req.query.machine), 'GET', `/usage?days=${Number(req.query.days) || 30}`, req);
   try {
     const days = Math.max(1, Math.min(31, Number(req.query.days) || 30));
-    res.json(await usageReport({
+    const report = await usageReport({
       days,
       sessionInfo: (uuid, file) => {
         const i = transcriptInfo(file) || {};
         const sv = findSession(uuid);
         return { title: sv?.title || i.title || '', cwd: i.cwd || '', saved: sv ? sv.name : null };
       },
-    }));
+    });
+    res.json(req.hermesUsageFilter ? req.hermesUsageFilter(report) : report);   // el Owner ve solo lo compartido
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -570,7 +616,8 @@ dictate.warm();
 startCleanup(UPLOAD_DIR);
 startLoginWatcher({ send: notifySend, host: HOST_LABEL });
 push.init(CONFIG_DIR, process.env.HERMES_PUBLIC_URL || 'https://github.com/pjmakey2/HermesWeb');
-machines.init({ configDir: CONFIG_DIR, owner: process.env.HERMES_OWNER_NAME || `${userInfo().username} (${HOST_LABEL})` });
+// en Docker el usuario se llama "node": el nombre por defecto sale de $HOME
+machines.init({ configDir: CONFIG_DIR, owner: process.env.HERMES_OWNER_NAME || `${path.basename(homedir())} (${HOST_LABEL})` });
 // avisos: sesiones propias + las de las máquinas administradas que tienen avisos activados
 const watchList = async () => [...await listSessions(), ...machines.sessions({ forNotify: true })];
 startWatcher({ listSessions: watchList, host: HOST_LABEL, baseUrl: (process.env.HERMES_PUBLIC_URL || '').replace(/\/$/, '') });
