@@ -72,10 +72,11 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel);
 }
 #current { min-width: 0; display: flex; gap: 10px; align-items: center; }
-#cur-cwd { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cur-name { font-family: ui-monospace, monospace; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+#cur-cwd { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; user-select: all; flex: 0 2 auto; }
 #actions { display: flex; gap: 6px; align-items: center; flex: none; }
 .conn { font-size: 12px; color: var(--muted); margin-right: 6px; }
-.conn.ok { color: var(--green); }
+.conn.ok { display: none; }   /* solo se muestra cuando hay problema; el título necesita el espacio */
 .conn.bad { color: var(--red); }
 #layouts { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; margin-right: 6px; }
 #layouts button { border: none; background: none; padding: 4px 6px; border-radius: 5px; color: var(--muted); display: inline-flex; }
@@ -439,8 +440,8 @@ dialog.wide.settings p button { margin-left: 6px; }
 
 /* pantallas angostas (tablet en vertical, ventanas chicas): botones solo con ícono */
 #hint { gap: 6px; }
-@media (max-width: 1400px) {
-  #actions .lbl, #cur-cwd { display: none; }
+@media (max-width: 1700px) {
+  #actions .lbl { display: none; }
   #actions { gap: 4px; }
   #layouts { margin-right: 2px; }
 }
@@ -464,7 +465,7 @@ dialog.wide.settings p button { margin-left: 6px; }
   #btn-collapse { display: none; }
   #topbar { padding: 6px 8px; gap: 6px; }
   #current { flex: 1; gap: 6px; }
-  #cur-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cur-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; flex: 0 1 auto; }
   #actions { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   #actions::-webkit-scrollbar { display: none; }
   #actions button { flex: none; padding: 5px 8px; }
@@ -512,3 +513,44 @@ dialog.launcher #ln-q:focus { border: none; }
 .font-preview { background: #000; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 10px 0 4px; overflow-x: auto; white-space: pre; }
 label.inline { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; margin: 0; font-size: 13px; color: var(--text); }
 label.inline input { width: 64px; }
+
+/* dictado: grabando */
+#btn-dictate.rec { background: var(--red); border-color: var(--red); color: #fff; animation: rec-pulse 1.2s ease-in-out infinite; }
+#btn-dictate.rec .lbl { display: inline !important; }
+@keyframes rec-pulse { 50% { opacity: .7; } }
+
+/* login de Claude por vencer */
+#login-warn { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #4a3b10; color: #ffd982; font-size: 13px; border-bottom: 1px solid #6b5518; }
+#login-warn[hidden] { display: none; }
+#login-warn.expired { background: #4a1515; color: #ffb3b3; border-color: #6b1f1f; }
+#login-warn span { flex: 1; min-width: 0; }
+#login-warn code { background: rgba(0, 0, 0, .3); padding: 0 4px; border-radius: 3px; }
+#login-warn button { background: transparent; border: 0; color: inherit; font-size: 16px; padding: 0 4px; }
+@media (max-width: 700px) { #login-warn { padding: 5px 8px; font-size: 12px; } #login-warn .lw-long { display: none; } }
+
+/* P-07: máquinas administradas */
+#sessions li.mach-head { cursor: default; display: flex; flex-direction: column; gap: 0; padding: 10px 12px 4px; margin-top: 4px; border-top: 1px solid var(--border); }
+#sessions li.mach-head:first-child { border-top: 0; margin-top: 0; }
+#sessions li.mach-head:hover { background: none; }
+#sessions li.mach-head .mh-name { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+#sessions li.mach-head .mh-sub { font-size: 11px; color: var(--muted); opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sessions li.mach-head.bad .mh-sub { color: var(--red); opacity: 1; }
+.watch-mark { font-size: 12px; }
+#managed-banner { padding: 5px 12px; font-size: 12px; background: #13304a; color: #a9d4ff; border-bottom: 1px solid #1e4566; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#managed-banner[hidden] { display: none; }
+.pane.readonly .pane-body { box-shadow: inset 0 0 0 1px #1e4566; }
+.machines-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.machine-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.machine-row .m-main { flex: 1; min-width: 180px; }
+.machine-row .m-name { font-weight: 600; }
+.machine-row .m-sub { font-size: 12px; color: var(--muted); }
+.machine-row .m-sub.bad { color: var(--red); }
+dialog.machine-dlg { width: min(560px, 94vw); max-height: 92vh; overflow: auto; }
+dialog.machine-dlg fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 6px 10px 10px; }
+dialog.machine-dlg legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+dialog.machine-dlg label.radio { display: flex; flex-direction: row; align-items: baseline; gap: 6px; margin: 4px 0; font-size: 13px; }
+dialog.machine-dlg label.radio small { color: var(--muted); }
+.probe-card { border: 1px solid var(--green); border-radius: 6px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+.probe-card .muted { font-size: 12px; }
+.log-list { max-height: 50vh; overflow: auto; font-size: 12px; font-family: ui-monospace, monospace; }
+.log-list div { padding: 2px 0; border-bottom: 1px solid var(--border); }

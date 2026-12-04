@@ -26,10 +26,16 @@ services:
       HERMES_NTFY_TOKEN: ${HERMES_NTFY_TOKEN:-}
       HERMES_TELEGRAM_TOKEN: ${HERMES_TELEGRAM_TOKEN:-} # …o por Telegram
       HERMES_TELEGRAM_CHAT: ${HERMES_TELEGRAM_CHAT:-}
+      HERMES_DICTATE: ${HERMES_DICTATE:-1}               # dictado por voz (0 = desactivado)
+      HERMES_WHISPER_MODEL: ${HERMES_WHISPER_MODEL:-small} # tiny | base | small | medium | large-v3-turbo
+      HERMES_WHISPER_LANG: ${HERMES_WHISPER_LANG-es}     # idioma del dictado (vacío = detectar)
+      HERMES_UPLOAD_DAYS: ${HERMES_UPLOAD_DAYS:-30}       # adjuntos: días que se conservan (0 = siempre)
+      HERMES_LOGIN_WARN_DAYS: ${HERMES_LOGIN_WARN_DAYS:-3} # avisar cuando falten estos días para que venza el login de Claude
+      HERMES_OWNER_NAME: ${HERMES_OWNER_NAME:-}         # cómo te ven las máquinas que administras (P-07)
       HERMES_BACKUP_KEEP: ${HERMES_BACKUP_KEEP:-14}
     volumes:
       - ${HOME}:${HOME}:ro                                            # proyectos, ~/.claude (solo lectura)
       - ${HOME}/.config/hermesweb:${HOME}/.config/hermesweb           # contraseña, token, tmux.conf
       - ${HOME}/.local/share/hermesweb:${HOME}/.local/share/hermesweb # base de sesiones guardadas
       - ${HOME}/.local/state/hermesweb:${HOME}/.local/state/hermesweb # socket tmux del host
-      - ${HOME}/.cache/hermesweb:${HOME}/.cache/hermesweb             # imágenes subidas
+      - ${HOME}/.cache/hermesweb:${HOME}/.cache/hermesweb             # archivos subidos, modelo del dictado

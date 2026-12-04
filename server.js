@@ -5,15 +5,24 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { statSync, copyFileSync, mkdirSync } from 'node:fs';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb, findSession } from './lib/db.js';
 import { transcriptPath, info as transcriptInfo } from './lib/transcripts.js';
-import { usageReport, refreshUsage } from './lib/usage.js';
+import { usageReport, refreshUsage, sessionCost } from './lib/usage.js';
 import { channels as notifyChannels, markSeen, send as notifySend, startWatcher } from './lib/notify.js';
 import { startBackups, backupNow, listBackups, BACKUP_DIR } from './lib/backup.js';
 import { sessionDiff } from './lib/gitdiff.js';
 import { savedRouter } from './lib/saved.js';
+import { shellArgs } from './lib/launch.js';
+import * as push from './lib/push.js';
+import * as dictate from './lib/dictate.js';
+import * as managed from './lib/managed.js';
+import * as machines from './lib/machines.js';
+import { userInfo } from 'node:os';
+import { DATA_DIR } from './lib/db.js';
+import { startCleanup, UPLOAD_DAYS } from './lib/cleanup.js';
+import { loginStatus, startLoginWatcher } from './lib/claudeauth.js';
 import {
   AUTH_FILE, CONFIG_DIR, loadAuth, checkPassword, makeSessionCookie, clearSessionCookie, validSession,
   loginBlocked, loginFailed, loginOk,
@@ -159,6 +168,12 @@ async function detectState(s) {
 
 const validName =n => typeof n === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(n);
 const expandHome = p => (p || '').replace(/^~(?=$|\/)/, homedir());
+const fail = (status, msg) => Object.assign(new Error(msg), { status });
+// ruta JSON: devuelve lo que retorne fn (o { ok: true }) y los errores con su status
+const route = fn => async (req, res) => {
+  try { res.json((await fn(req)) ?? { ok: true }); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+};
 
 // ---------- HTTP ----------
 const app = express();
@@ -204,6 +219,15 @@ app.post('/api/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+const VERSION = process.env.HERMES_VERSION || 'dev';
+
+// P-07: API para el Owner de esta máquina (si está administrada). Va antes del login por cookie:
+// se autentica con la credencial del Owner (ver lib/managed.js).
+managed.configure({ configDir: CONFIG_DIR, dataDir: DATA_DIR });
+app.use('/api/managed', managed.router({
+  listSessions, createSession, renameSession, killSession, pasteText, version: VERSION, hostLabel: () => HOST_LABEL,
+}));
+
 app.use((req, res, next) => {
   if (authed(req)) return next();
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'No autenticado' });
@@ -219,20 +243,35 @@ app.use('/vendor/fonts', express.static(path.join(__dirname, 'node_modules/@font
 app.use('/vendor/addon-web-links', express.static(path.join(__dirname, 'node_modules/@xterm/addon-web-links')));
 
 const HOST_LABEL = process.env.HERMES_HOST_LABEL || hostname();
-const VERSION = process.env.HERMES_VERSION || 'dev';
+
+// sesión remota ("<máquina>:<sesión>"): se reenvía a la máquina administrada dueña (P-07)
+const isRemote = n => typeof n === 'string' && n.includes(':');
+app.use('/api/sessions/:name', (req, res, next) => {
+  const full = req.params.name;
+  if (!isRemote(full)) return next();
+  const p = machines.parse(full);
+  if (!p) return res.status(404).json({ error: 'Máquina desconocida' });
+  const sub = req.path === '/' ? '' : req.path;
+  const ok = (sub === '' && ['PATCH', 'DELETE'].includes(req.method)) || (sub === '/paste' && req.method === 'POST');
+  if (!ok) return res.status(501).json({ error: 'Esta acción todavía no está disponible para sesiones de otra máquina' });
+  machines.act(full, req.method, sub, req.body).then(d => res.json(d), e => res.status(e.status || 502).json({ error: e.message }));
+});
 
 app.get('/api/sessions', async (req, res) => {
   try {
     // ?seen=a,b → sesiones que una pestaña visible está mostrando (para no avisar al celular)
-    if (typeof req.query.seen === 'string' && req.query.seen) markSeen(req.query.seen.split(',').filter(validName));
+    if (typeof req.query.seen === 'string' && req.query.seen) markSeen(req.query.seen.split(',').filter(n => validName(n) || /^[a-z0-9-]+:[A-Za-z0-9_-]+$/.test(n)));
     const sessions = await listSessions();
+    const owner = managed.ownerInfo();   // ¿esta máquina está administrada? (cartel 🛡 e indicador 👁)
     for (const s of sessions) {
+      if (owner && managed.shared(s)) { s.shared = true; s.watchers = managed.watchers(s.name); }
       const saved = s.uuid ? findSession(s.uuid) : null;
       s.saved = saved ? { id: saved.id, name: saved.name, title: saved.title } : null;
       const file = s.uuid && transcriptPath(s.uuid);
-      s.cost = file ? transcriptInfo(file)?.cost ?? null : null;
+      const c = file ? sessionCost(file, s.uuid) : null;
+      s.cost = c === undefined ? transcriptInfo(file)?.cost ?? null : c;
     }
-    res.json({ sessions, home: homedir(), host: HOST_LABEL, version: VERSION });
+    res.json({ sessions: [...sessions, ...machines.sessions()], machines: machines.list(), managedBy: owner, home: homedir(), host: HOST_LABEL, version: VERSION, login: loginStatus() });
   }
   catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
 });
@@ -304,10 +343,28 @@ const PEERS = (process.env.HERMES_PEERS || '').split(',').map(x => x.trim()).fil
 app.get('/api/settings', (req, res) => {
   res.json({
     version: VERSION, host: HOST_LABEL, docker: IN_DOCKER, secure: isSecure(req),
-    notify: notifyChannels(), peers: PEERS,
+    notify: notifyChannels(), pushCount: push.count(), peers: PEERS, login: loginStatus(), uploadDays: UPLOAD_DAYS,
     backups: { dir: BACKUP_DIR, list: listBackups().slice(0, 5), total: listBackups().length },
   });
 });
+// ---------- P-07: máquinas administradas (lado del Owner) ----------
+app.get('/api/machines', (req, res) => res.json({ owner: machines.ownerIdentity().name, machines: machines.list(), managedBy: managed.ownerInfo() }));
+app.post('/api/machines/probe', route(req => machines.probe(req.body || {})));
+app.post('/api/machines', route(req => machines.add(req.body || {})));
+app.patch('/api/machines/:id', route(req => machines.update(req.params.id, req.body || {})));
+app.delete('/api/machines/:id', route(req => machines.remove(req.params.id)));
+app.get('/api/machines/:id/log', route(req => machines.accessLog(req.params.id)));
+
+// avisos push: cada equipo (teléfono, laptop) se suscribe desde ⚙ Ajustes
+app.get('/api/push', (req, res) => res.json({ publicKey: push.publicKey(), count: push.count() }));
+app.post('/api/push/subscribe', (req, res) => {
+  try { push.subscribe(req.body?.subscription, req.body?.label); res.json({ ok: true, count: push.count() }); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post('/api/push/unsubscribe', (req, res) => {
+  push.unsubscribe(String(req.body?.endpoint || '')); res.json({ ok: true, count: push.count() });
+});
+app.post('/api/push/check', (req, res) => res.json({ subscribed: push.has(String(req.body?.endpoint || '')) }));
 app.post('/api/notify/test', async (req, res) => {
   try { res.json(await notifySend('HermesWeb', `Aviso de prueba desde ${HOST_LABEL}`)); }
   catch (e) { res.status(400).json({ error: e.message }); }
@@ -317,52 +374,57 @@ app.post('/api/backup', (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/sessions', async (req, res) => {
-  const { name, cwd, command } = req.body || {};
-  if (!validName(name)) return res.status(400).json({ error: 'Nombre inválido (letras, números, - y _; máx 40)' });
+// ---------- operaciones sobre sesiones locales ----------
+// (las usan la web y, en una máquina administrada, el Owner: lib/managed.js)
+async function createSession({ name, cwd, command }) {
+  if (!validName(name)) throw fail(400, 'Nombre inválido (letras, números, - y _; máx 40)');
   const dir = expandHome(cwd) || homedir();
-  try {
-    if (!statSync(dir).isDirectory()) throw new Error();
-  } catch { return res.status(400).json({ error: `El directorio no existe: ${dir}` }); }
-  if ((await listSessions()).some(s => s.name === name))
-    return res.status(409).json({ error: `Ya existe la sesión "${name}"` });
-
-  try {
-    // Shell interactivo de login → el comando se "tipea" en él, igual que en tu terminal.
-    // Al salir de claude vuelves al shell en ese directorio.
-    await tmux('new-session', '-d', '-s', name, '-c', dir, '-x', '200', '-y', '50', SHELL, '-l');
-    let cmd = (command ?? 'claude').trim();
-    // Conversación nueva de claude: se le asigna el ID desde ya, así se puede guardar después
-    const m = /^claude(\s|$)/.test(cmd) && /(?:--resume|-r)\s+([0-9a-f-]{36})/i.exec(cmd);
-    let uuid = m ? m[1] : '';
-    if (/^claude(\s|$)/.test(cmd) && !/(^|\s)(-c|--continue|-r|--resume|--session-id|-p|--print)(\s|=|$)/.test(cmd)) {
-      uuid = randomUUID();
-      cmd = cmd.replace(/^claude/, `claude --session-id ${uuid}`);
-    }
-    if (uuid) await tmux('set-option', '-t', `=${name}:`, '@hermes_uuid', uuid.toLowerCase());
-    if (cmd) {
-      await tmux('send-keys', '-t', `=${name}:`, '-l', cmd);
-      await tmux('send-keys', '-t', `=${name}:`, 'Enter');
-    }
-    res.json({ ok: true });
-  } catch (e) {
-    res.status(500).json({ error: e.stderr || e.message });
+  try { if (!statSync(dir).isDirectory()) throw new Error(); } catch { throw fail(400, `El directorio no existe: ${dir}`); }
+  if ((await listSessions()).some(s => s.name === name)) throw fail(409, `Ya existe la sesión "${name}"`);
+  // Shell interactivo de login que corre el comando (ver lib/launch.js).
+  // Al salir de claude vuelves al shell en ese directorio.
+  let cmd = (command ?? 'claude').trim();
+  // Conversación nueva de claude: se le asigna el ID desde ya, así se puede guardar después
+  const m = /^claude(\s|$)/.test(cmd) && /(?:--resume|-r)\s+([0-9a-f-]{36})/i.exec(cmd);
+  let uuid = m ? m[1] : '';
+  if (/^claude(\s|$)/.test(cmd) && !/(^|\s)(-c|--continue|-r|--resume|--session-id|-p|--print)(\s|=|$)/.test(cmd)) {
+    uuid = randomUUID();
+    cmd = cmd.replace(/^claude/, `claude --session-id ${uuid}`);
   }
-});
+  try {
+    // el shell termina de arrancar (y hace sus preguntas, si las hay) antes de correr el comando
+    await tmux('new-session', '-d', '-s', name, '-c', dir, '-x', '200', '-y', '50', ...shellArgs(SHELL, cmd));
+    if (uuid) await tmux('set-option', '-t', `=${name}:`, '@hermes_uuid', uuid.toLowerCase());
+  } catch (e) { throw fail(500, e.stderr || e.message); }
+}
+async function renameSession(name, newName) {
+  if (!validName(name) || !validName(newName)) throw fail(400, 'Nombre inválido');
+  try { await tmux('rename-session', '-t', `=${name}`, newName); } catch (e) { throw fail(500, e.stderr || e.message); }
+}
+async function killSession(name) {
+  if (!validName(name)) throw fail(400, 'Nombre inválido');
+  try { await tmux('kill-session', '-t', `=${name}`); } catch (e) { throw fail(500, e.stderr || e.message); }
+}
+// Pega texto en la sesión como "bracketed paste" (como Ctrl+V en una terminal)
+async function pasteText(name, text) {
+  if (!validName(name) || typeof text !== 'string' || !text || text.length > 20000) throw fail(400, 'Petición inválida');
+  const buf = `hermes-paste-${randomBytes(4).toString('hex')}`;
+  try {
+    await tmux('set-buffer', '-b', buf, '--', text);
+    await tmux('paste-buffer', '-p', '-d', '-b', buf, '-t', `=${name}:`);
+  } catch (e) {
+    try { await tmux('delete-buffer', '-b', buf); } catch {}
+    throw fail(500, e.stderr || e.message);
+  }
+}
 
-app.patch('/api/sessions/:name', async (req, res) => {
-  const { name } = req.params, { newName } = req.body || {};
-  if (!validName(name) || !validName(newName)) return res.status(400).json({ error: 'Nombre inválido' });
-  try { await tmux('rename-session', '-t', `=${name}`, newName); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
-});
-
-app.delete('/api/sessions/:name', async (req, res) => {
-  const { name } = req.params;
-  if (!validName(name)) return res.status(400).json({ error: 'Nombre inválido' });
-  try { await tmux('kill-session', '-t', `=${name}`); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ error: e.stderr || e.message }); }
-});
+app.post('/api/sessions', route(async req => {
+  const { machine, ...body } = req.body || {};
+  if (machine) return machines.createRemote(machine, body);
+  await createSession(body);
+}));
+app.patch('/api/sessions/:name', route(req => renameSession(req.params.name, req.body?.newName)));
+app.delete('/api/sessions/:name', route(req => killSession(req.params.name)));
 
 // ---------- subir archivos (imágenes, documentos, audio…) ----------
 // Se guardan en ~/.cache/hermesweb/uploads/<sesión>/ y sus rutas se "pegan" en la terminal,
@@ -406,44 +468,68 @@ app.post('/api/sessions/:name/upload',
     }
   });
 
-app.get('/api/upload-types', (req, res) => res.json({ ext: [...UPLOAD_EXT], maxMb: MAX_UPLOAD_MB }));
-
-// Pega texto en la sesión como "bracketed paste" (como Ctrl+V en una terminal)
-app.post('/api/sessions/:name/paste', async (req, res) => {
-  const { name } = req.params, { text } = req.body || {};
-  if (!validName(name) || typeof text !== 'string' || !text || text.length > 20000)
-    return res.status(400).json({ error: 'Petición inválida' });
-  const buf = `hermes-paste-${randomBytes(4).toString('hex')}`;
+// ---------- dictado por voz (ver lib/dictate.js) ----------
+app.get('/api/dictate', (req, res) => res.json({ available: dictate.available(), model: dictate.MODEL, lang: dictate.LANG }));
+app.post('/api/dictate', express.raw({ type: () => true, limit: '25mb' }), async (req, res) => {
+  if (!dictate.available()) return res.status(501).json({ error: 'El dictado no está instalado en esta máquina' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 200) return res.status(400).json({ error: 'No se grabó audio' });
+  const type = (req.headers['content-type'] || '').split(';')[0];
+  const ext = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav' }[type] || 'webm';
+  const dir = path.join(UPLOAD_DIR, '.dictado');
+  const file = path.join(dir, `${Date.now()}-${randomBytes(4).toString('hex')}.${ext}`);
   try {
-    await tmux('set-buffer', '-b', buf, '--', text);
-    await tmux('paste-buffer', '-p', '-d', '-b', buf, '-t', `=${name}:`);
-    res.json({ ok: true });
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(file, req.body, { mode: 0o600 });
+    const r = await dictate.transcribe(file);
+    res.json({ text: r.text, secs: r.secs, audio: r.audio });
   } catch (e) {
-    try { await tmux('delete-buffer', '-b', buf); } catch {}
-    res.status(500).json({ error: e.stderr || e.message });
+    res.status(500).json({ error: e.message });
+  } finally {
+    unlink(file).catch(() => {});   // el audio no se guarda
   }
 });
+
+app.get('/api/upload-types', (req, res) => res.json({ ext: [...UPLOAD_EXT], maxMb: MAX_UPLOAD_MB }));
+
+app.post('/api/sessions/:name/paste', route(req => pasteText(req.params.name, req.body?.text)));
 
 // ---------- WebSocket: un cliente tmux (pty real) por pestaña ----------
 const server = createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url, 'http://x');
-  if (url.pathname !== '/ws' || !sameOrigin(req) || !authed(req)) {
-    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-    return socket.destroy();
+  const deny = (code = '401 Unauthorized') => { socket.write(`HTTP/1.1 ${code}\r\n\r\n`); socket.destroy(); };
+  // P-07: el Owner de esta máquina abre una terminal (con su credencial, no con cookie)
+  if (url.pathname === '/api/managed/ws') {
+    const owner = managed.authWs(req);
+    if (!owner) return deny();
+    const name = url.searchParams.get('session');
+    const access = validName(name) && await managed.wsAccess(owner, name, listSessions);
+    if (!access) return deny('404 Not Found');
+    return wss.handleUpgrade(req, socket, head, ws => {
+      const watch = managed.wsOpened(owner, name, access.readOnly);
+      attachTerminal(ws, url, { readOnly: access.readOnly, onWrite: () => watch.wrote(), onClose: () => watch.closed() });
+    });
   }
-  wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, url));
+  if (url.pathname !== '/ws' || !sameOrigin(req) || !authed(req)) return deny();
+  wss.handleUpgrade(req, socket, head, ws => {
+    const name = url.searchParams.get('session');
+    // P-07: sesión de una máquina administrada → se reenvía a esa máquina
+    if (isRemote(name)) return machines.proxyTerminal(ws, name, url.searchParams.get('cols') || 120, url.searchParams.get('rows') || 40);
+    attachTerminal(ws, url);
+  });
 });
 
-wss.on('connection', (ws, url) => {
+// readOnly: cliente tmux de solo lectura que además no cambia el tamaño de la ventana de quien
+// trabaja en ella (el Owner con permiso "ver")
+function attachTerminal(ws, url, { readOnly = false, onWrite, onClose } = {}) {
   const name = url.searchParams.get('session');
   const cols = Math.max(20, Math.min(500, Number(url.searchParams.get('cols')) || 120));
   const rows = Math.max(5, Math.min(200, Number(url.searchParams.get('rows')) || 40));
   if (!validName(name)) return ws.close(4000, 'bad session');
 
-  const term = pty.spawn('tmux', ['-S', SOCKET, '-f', TMUX_CONF, 'attach-session', '-t', `=${name}`], {
+  const term = pty.spawn('tmux', ['-S', SOCKET, '-f', TMUX_CONF, 'attach-session', ...(readOnly ? ['-f', 'read-only,ignore-size'] : []), '-t', `=${name}`], {
     name: 'xterm-256color',
     cols, rows,
     cwd: homedir(),
@@ -455,7 +541,11 @@ wss.on('connection', (ws, url) => {
 
   ws.on('message', (msg, isBinary) => {
     // Frames binarios = teclado (bytes crudos). Frames de texto = control ("\x00" + JSON).
-    if (isBinary) return term.write(Buffer.from(msg).toString('utf8'));
+    if (isBinary) {
+      if (readOnly) return;               // con permiso "ver" lo que se escribe se descarta aquí
+      onWrite?.();
+      return term.write(Buffer.from(msg).toString('utf8'));
+    }
     const s = msg.toString();
     if (s.charCodeAt(0) !== 0) return;
     try {
@@ -464,8 +554,8 @@ wss.on('connection', (ws, url) => {
         Math.max(20, Math.min(500, m.cols | 0)), Math.max(5, Math.min(200, m.rows | 0)));
     } catch {}
   });
-  ws.on('close', () => { try { term.kill(); } catch {} }); // solo cierra el cliente; la sesión sigue viva
-});
+  ws.on('close', () => { try { term.kill(); } catch {} onClose?.(); }); // solo cierra el cliente; la sesión sigue viva
+}
 
 // ---------- arranque ----------
 async function initTmux() {
@@ -476,7 +566,14 @@ async function initTmux() {
 await initTmux();
 getDb();
 startBackups();
-startWatcher({ listSessions, host: HOST_LABEL, baseUrl: (process.env.HERMES_PUBLIC_URL || '').replace(/\/$/, '') });
+dictate.warm();
+startCleanup(UPLOAD_DIR);
+startLoginWatcher({ send: notifySend, host: HOST_LABEL });
+push.init(CONFIG_DIR, process.env.HERMES_PUBLIC_URL || 'https://github.com/pjmakey2/HermesWeb');
+machines.init({ configDir: CONFIG_DIR, owner: process.env.HERMES_OWNER_NAME || `${userInfo().username} (${HOST_LABEL})` });
+// avisos: sesiones propias + las de las máquinas administradas que tienen avisos activados
+const watchList = async () => [...await listSessions(), ...machines.sessions({ forNotify: true })];
+startWatcher({ listSessions: watchList, host: HOST_LABEL, baseUrl: (process.env.HERMES_PUBLIC_URL || '').replace(/\/$/, '') });
 refreshUsage().catch(() => {});   // primera lectura de los transcripts en segundo plano
 server.listen(PORT, HOST, () => {
   const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;

@@ -27,9 +27,9 @@ function score(q, text) {
 
 function termItems() {
   return ctx.sessions().map((s, i) => ({
-    key: s.name, title: s.name, sub: ctx.describe(s), state: ctx.stateOf(s),
+    key: s.name, title: ctx.label ? ctx.label(s) : s.name, sub: ctx.describe(s), state: ctx.stateOf(s),
     badge: s.name === ctx.current() ? 'actual' : i < 9 ? `Alt+${i + 1}` : '',
-    hay: `${s.name} ${ctx.describe(s)} ${s.cwd}`,
+    hay: `${s.name} ${s.machineName || ''} ${ctx.describe(s)} ${s.cwd}`,
     run: () => ctx.select(s.name),
   }));
 }

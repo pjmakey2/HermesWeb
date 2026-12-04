@@ -1,4 +1,6 @@
 import * as termfont from '/termfont.js';
+import * as push from '/push.js';
+import * as machinesUi from '/machines.js';
 // Herramientas de HermesWeb: barra de teclas para Claude, pantalla completa, cambios (git),
 // uso y costo, ajustes (instalar app, avisos, respaldos) y otras máquinas.
 const $ = s => document.querySelector(s);
@@ -256,9 +258,17 @@ export async function openSettings() {
       ${!s.secure && !local ? '<p class="muted small">Solución: en esta máquina, <code>scripts/tailscale-serve.sh</code> y entra por <code>https://&lt;máquina&gt;.&lt;tailnet&gt;.ts.net</code>.</p>' : ''}
     </section>
     <section><h3>Avisos</h3>
-      <p>Navegador: ${perm === 'granted' ? '✓ activados' : perm === 'denied' ? '✗ bloqueados (actívalos en los permisos del sitio)' : perm === 'unsupported' ? 'no disponibles aquí' : '<button id="st-perm">Activar avisos del navegador</button>'}</p>
-      <p>Celular: ${s.notify.length ? `✓ ${s.notify.join(' + ')} <button id="st-test">Enviar prueba</button>` : 'sin configurar.'}</p>
-      ${s.notify.length ? '' : `<p class="muted small">Agrega en <code>~/.config/hermesweb/deploy.env</code> <code>HERMES_NTFY_URL=https://ntfy.sh/&lt;tópico-secreto&gt;</code> (app ntfy en el celular, suscrita al mismo tópico) o <code>HERMES_TELEGRAM_TOKEN</code> + <code>HERMES_TELEGRAM_CHAT</code>, y vuelve a desplegar. Avisa cuando una sesión termina o pide permiso y no la estás mirando.</p>`}
+      <p class="muted small">Cuando una sesión termina de trabajar o pide permiso y no la estás mirando. Llegan aunque HermesWeb esté cerrada: actívalos en cada equipo donde los quieras (el teléfono, la laptop…).</p>
+      <p id="st-push">Este equipo: …</p>
+      <p>${s.notify.length ? `Equipos y canales activos: ${s.notify.map(c => c === 'push' ? `${s.pushCount} equipo${s.pushCount === 1 ? '' : 's'}` : c).join(' + ')} <button id="st-test">Enviar prueba</button>` : 'Ningún equipo tiene los avisos activados.'}</p>
+      ${perm === 'default' && !push.supported() ? '<p><button id="st-perm">Activar avisos del navegador</button> <span class="muted small">(solo mientras la página está abierta)</span></p>' : ''}
+    </section>
+    <section id="st-machines"><h3>Máquinas</h3><p class="muted small">Cargando…</p></section>
+    <section><h3>Claude Code y adjuntos</h3>
+      <p>Login de Claude en esta máquina: ${!s.login ? 'no se pudo leer.' : s.login.expired ? '<b class="error">venció</b> — ejecuta <code>/login</code> en una sesión.'
+        : `vence el ${new Date(s.login.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (en ${Math.ceil(s.login.daysLeft)} día${Math.ceil(s.login.daysLeft) > 1 ? 's' : ''})${s.login.warn ? ' — <b>ejecuta <code>/login</code> en una sesión</b>' : ''}.`}</p>
+      <p class="muted small">Avisa aquí y en los avisos del celular cuando faltan pocos días.</p>
+      <p>Archivos adjuntos: ${s.uploadDays > 0 ? `se borran solos a los ${s.uploadDays} días.` : 'no se borran nunca.'}</p>
     </section>
     <section><h3>Respaldos de sesiones guardadas</h3>
       <p>${s.backups.total ? `${s.backups.total} respaldo${s.backups.total > 1 ? 's' : ''} (uno por día, se guardan 14). Último: <code>${esc(s.backups.list[0].file)}</code> · hace ${agoMs(s.backups.list[0].mtime)}` : 'Todavía no hay respaldos.'}</p>
@@ -291,6 +301,25 @@ export async function openSettings() {
   $('#st-base-cur').onclick = async () => { await termfont.set({ base: termfont.get().size }); preview(); ctx.toast(`Tamaño por defecto: ${termfont.get().base}px`); };
   $('#st-install')?.addEventListener('click', async () => { await installPrompt.prompt(); installPrompt = null; openSettings(); });
   $('#st-full').onclick = async () => { dlg.close(); await toggleFullscreen(); };
+  const pushRow = async () => {
+    const el = $('#st-push'); if (!el) return;
+    const st = await push.status();
+    el.innerHTML = st === 'unsupported' ? 'Este equipo: no admite avisos push aquí' + (window.isSecureContext ? '.' : ' (hace falta HTTPS).')
+      : st === 'denied' ? 'Este equipo: ✗ avisos bloqueados — permítelos en los permisos del sitio y vuelve aquí.'
+      : st === 'on' ? 'Este equipo: ✓ recibe avisos <button id="st-push-off">Desactivar</button>'
+      : 'Este equipo: no recibe avisos <button id="st-push-on" class="primary">🔔 Activar avisos en este equipo</button>';
+    $('#st-push-on')?.addEventListener('click', async e => {
+      e.target.disabled = true;
+      try { await push.enable(); ctx.toast('Avisos activados en este equipo'); openSettings(); }
+      catch (err) { ctx.toast(err.message, true, 8000); e.target.disabled = false; }
+    });
+    $('#st-push-off')?.addEventListener('click', async e => {
+      e.target.disabled = true;
+      await push.disable(); ctx.toast('Avisos desactivados en este equipo'); openSettings();
+    });
+  };
+  pushRow();
+  machinesUi.render($('#st-machines'));
   $('#st-perm')?.addEventListener('click', async () => { await Notification.requestPermission(); openSettings(); });
   $('#st-test')?.addEventListener('click', async e => {
     e.target.disabled = true;
@@ -316,6 +345,7 @@ export async function loadPeers() {
 
 export function init(c) {
   ctx = c;
+  machinesUi.init({ toast: (m, e, ms) => ctx.toast(m, e, ms), refresh: () => ctx.refresh?.() });
   initQuickbar();
   initScrollbar();
   updateQuickbar();

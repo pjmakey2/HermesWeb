@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer, login, waitFor, UUID } from './helpers.js';
+import { startServer, login, waitFor, UUID, UUID_LONG } from './helpers.js';
 
 const PORT = 7790;
 let srv, cookie, api;
@@ -67,7 +67,8 @@ test('uso: tokens sin duplicar y costo por incrementos', async () => {
   assert.equal(u.today.output, 10);          // 7 + 3 (msg_1 repetido cuenta una vez)
   assert.equal(u.today.messages, 2);
   assert.equal(u.today.cache_read, 200);
-  assert.ok(Math.abs(u.today.cost - 1.25) < 1e-9);
+  assert.ok(Math.abs(u.today.cost - (1.25 + 2.30)) < 1e-9);   // + la sesión larga retomada (2.00 + 0.30)
+  assert.ok(Math.abs(u.sessions.find(x => x.uuid === UUID).cost - 1.25) < 1e-9);
   assert.equal(u.days.length, 7);
   const s = u.sessions.find(x => x.uuid === UUID);
   assert.equal(s.title, 'Sesión de prueba');
@@ -114,4 +115,68 @@ test('adjuntar archivos: documentos y audio sí, ejecutables no', async () => {
   assert.match((await (await up('', Buffer.from('png'), 'image/png')).json()).path, /\.png$/);
   const types = await (await api('/api/upload-types')).json();
   assert.ok(types.ext.includes('mp3') && types.ext.includes('pdf') && types.maxMb >= 20);
+});
+
+test('sesión con comando: el shell arranca y después lo corre (sin tipear encima de sus preguntas)', async () => {
+  const r = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ name: 'cmd1', cwd: '/tmp', command: 'echo HOLA-$((40+2)); sleep 30' }) });
+  assert.equal(r.status, 200, await r.text());
+  const out = await waitFor(async () => { const t = srv.tmux('capture-pane', '-p', '-t', '=cmd1:'); return /HOLA-42/.test(t) && t; });
+  assert.doesNotMatch(out, /echo HOLA/);   // no quedó tipeado en la pantalla: se ejecutó directo
+  await api('/api/sessions/cmd1', { method: 'DELETE' });
+});
+
+test('avisos push: clave pública, suscribir y desuscribir', async () => {
+  const k = await (await api('/api/push')).json();
+  assert.match(k.publicKey, /^[A-Za-z0-9_-]{80,}$/);
+  assert.equal(k.count, 0);
+  assert.equal((await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: { endpoint: 'http://evil' } }) })).status, 400);
+  const sub = { endpoint: 'https://push.example/abc', keys: { p256dh: 'BPx', auth: 'au' } };
+  let r = await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub, label: 'Android · Chrome' }) });
+  assert.equal((await r.json()).count, 1);
+  assert.equal((await (await api('/api/push/check', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint }) })).json()).subscribed, true);
+  assert.deepEqual((await (await api('/api/settings')).json()).notify, ['push']);
+  r = await api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint }) });
+  assert.equal((await r.json()).count, 0);
+});
+
+test('dictado: informa si está disponible', async () => {
+  const d = await (await api('/api/dictate')).json();
+  assert.equal(typeof d.available, 'boolean');
+  if (!d.available) assert.equal((await api('/api/dictate', { method: 'POST', headers: { 'content-type': 'audio/webm' }, body: 'x'.repeat(500) })).status, 501);
+});
+
+test('costo del panel lateral: suma los procesos retomados y no depende del final del archivo', async () => {
+  srv.tmux('new-session', '-d', '-s', 'larga', '-x', '80', '-y', '20', 'sleep 60');
+  srv.tmux('set-option', '-t', '=larga:', '@hermes_uuid', UUID_LONG);
+  const s = await waitFor(async () => (await (await api('/api/sessions')).json()).sessions.find(x => x.name === 'larga' && x.cost));
+  assert.equal(Math.round(s.cost * 100), 230);   // 2.00 + 0.30 (antes: nada, o 0.30)
+  srv.tmux('kill-session', '-t', '=larga');
+});
+
+test('login de Claude por vencer: fecha y aviso, sin exponer tokens', async () => {
+  const { login } = await (await api('/api/sessions')).json();
+  assert.equal(login.warn, true);
+  assert.equal(login.expired, false);
+  assert.ok(login.daysLeft > 1.9 && login.daysLeft <= 2);
+  assert.deepEqual(Object.keys(login).sort(), ['daysLeft', 'expired', 'expiresAt', 'subscription', 'warn']);
+  const st = await (await api('/api/settings')).json();
+  assert.equal(st.uploadDays, 30);
+  assert.ok(!JSON.stringify(st).includes('refreshToken'));
+});
+
+test('limpieza de adjuntos: borra los viejos y las carpetas vacías', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, utimesSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { cleanUploads } = await import('../lib/cleanup.js');
+  const dir = mkdtempSync(tmpdir() + '/hermes-clean-');
+  mkdirSync(dir + '/a'); mkdirSync(dir + '/b');
+  const old = new Date(Date.now() - 40 * 864e5);
+  writeFileSync(dir + '/a/viejo.pdf', 'x'.repeat(10)); utimesSync(dir + '/a/viejo.pdf', old, old);
+  writeFileSync(dir + '/a/nuevo.pdf', 'y');
+  writeFileSync(dir + '/b/viejo.ogg', 'z'); utimesSync(dir + '/b/viejo.ogg', old, old);
+  const r = await cleanUploads(dir, 30);
+  assert.deepEqual(r, { removed: 2, bytes: 11 });
+  assert.ok(existsSync(dir + '/a/nuevo.pdf'));
+  assert.ok(!existsSync(dir + '/b'));
+  assert.deepEqual(await cleanUploads(dir, 0), { removed: 0, bytes: 0 });
 });

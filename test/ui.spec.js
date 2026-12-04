@@ -83,12 +83,16 @@ test('cambios, uso y ajustes', async ({ page }) => {
   await page.keyboard.press('Escape');
 
   await page.locator('#btn-usage').click();
-  await expect(page.locator('#us-body .us-card').first()).toContainText('$1.25');
+  await expect(page.locator('#us-body .us-card').first()).toContainText('$3.55');   // 1.25 + la sesión larga retomada (2.30)
   await expect(page.locator('#us-body .us-table')).toContainText('Sesión de prueba');
   await page.keyboard.press('Escape');
 
+  // el login de Claude de prueba vence en 2 días: cartel arriba y detalle en Ajustes
+  await expect(page.locator('#login-warn')).toBeVisible();
+  await expect(page.locator('#login-warn')).toContainText('vence en 2 días');
   await page.locator('#btn-settings').click();
   await expect(page.locator('#st-body')).toContainText('Respaldos');
+  await expect(page.locator('#st-body')).toContainText('se borran solos a los 30 días');
   await page.locator('#st-backup').click();
   await expect(page.locator('#toast')).toContainText('Respaldo creado');
 });

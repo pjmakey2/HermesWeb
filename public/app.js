@@ -5,6 +5,7 @@ import * as saved from '/saved.js';
 import * as tools from '/tools.js';
 import * as launcher from '/launcher.js';
 import * as termfont from '/termfont.js';
+import * as dictate from '/dictate.js';
 
 const $ = s => document.querySelector(s);
 const terms = new Map();     // name -> { term, fit, el, ws, retry, closedByUs }
@@ -47,6 +48,13 @@ const paneEls = [];          // [{ root, head, body, name, cwd, size, dot }]
 const saveLayout = () => localStorage.setItem('hermes.layout', JSON.stringify({ layout, panes, focused }));
 const visibleNames = () => new Set(zoomed ? [panes[focused]].filter(Boolean) : panes.filter(Boolean));
 
+// ---------- P-07: sesiones de máquinas administradas ("<máquina>:<sesión>") ----------
+let machines = [], managedBy = null;
+const label = s => s?.remote ? s.rname : s?.name || '';            // nombre a mostrar
+const PERM_RANK = { view: 0, control: 1, admin: 2 };
+const can = (s, perm) => !s?.remote || PERM_RANK[s.perm] >= PERM_RANK[perm];   // las locales: todo
+const PERM_TXT = { view: '👁 solo ver', control: 'controlar', admin: 'administrar' };
+
 // ---------- estado de una sesión ----------
 const stateOf = s => s.state || (SHELLS.has(s.command) ? 'shell' : 'idle');
 const STATE_LABEL = { busy: 'trabajando', idle: 'esperando', ask: 'pide permiso', dead: 'terminada' };
@@ -69,6 +77,33 @@ function ago(ms) {
 }
 
 // ---------- lista ----------
+// P-07: esta máquina está administrada → se avisa al desarrollador qué se comparte y con quién
+function managedBanner() {
+  const el = $('#managed-banner');
+  if (!managedBy) { el.hidden = true; return; }
+  const what = managedBy.folders ? managedBy.folders.join(', ') : 'todas las sesiones';
+  el.textContent = `🛡 Máquina administrada por ${managedBy.name} · comparte: ${what} · permiso: ${managedBy.permLabel}`;
+  el.hidden = false;
+}
+
+// cartel cuando el login de Claude Code está por vencer (o venció) en esta máquina
+function loginWarn(l) {
+  const el = $('#login-warn');
+  const hiddenUntil = Number(localStorage.getItem('hermes.loginWarnHidden') || 0);
+  if (!l?.warn || (Date.now() < hiddenUntil && !l.expired)) { el.hidden = true; return; }
+  const days = Math.ceil(l.daysLeft);
+  const when = l.expired ? 'venció' : l.daysLeft < 1 ? 'vence hoy' : `vence en ${days} día${days > 1 ? 's' : ''}`;
+  el.querySelector('span').innerHTML = `⚠ El login de Claude Code ${when}<span class="lw-long"> (${new Date(l.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })})</span>. ` +
+    'Ejecuta <code>/login</code> en una sesión<span class="lw-long"> de Claude para renovarlo</span>.';
+  el.classList.toggle('expired', l.expired);
+  el.hidden = false;
+}
+$('#login-warn button').onclick = () => {
+  const t = new Date(); t.setHours(24, 0, 0, 0);
+  localStorage.setItem('hermes.loginWarnHidden', String(t.getTime()));
+  $('#login-warn').hidden = true;
+};
+
 let firstLoad = true;
 async function refresh() {
   try {
@@ -80,6 +115,10 @@ async function refresh() {
     home = data.home;
     if (data.host && host !== data.host) { host = data.host; $('#host').textContent = '@ ' + host; }
     sessions = data.sessions;
+    machines = data.machines || [];
+    managedBy = data.managedBy || null;
+    loginWarn(data.login);
+    managedBanner();
   } catch { return; }
 
   const exists = n => sessions.some(s => s.name === n);
@@ -110,7 +149,25 @@ function render() {
   $('#n-live').textContent = sessions.length || '';
   const ul = $('#sessions');
   ul.innerHTML = '';
+  // con máquinas administradas: un encabezado por máquina (las desconectadas también aparecen)
+  const head = (title, sub, cls = '') => {
+    const h = document.createElement('li');
+    h.className = 'mach-head ' + cls;
+    h.innerHTML = '<span class="mh-name"></span><span class="mh-sub"></span>';
+    h.querySelector('.mh-name').textContent = title;
+    h.querySelector('.mh-sub').textContent = sub;
+    ul.appendChild(h);
+  };
+  if (machines.length) head(`${host || 'Esta máquina'}`, 'esta máquina');
+  let lastMachine = null;
+  const shownMachines = new Set();
   sessions.forEach((s, i) => {
+    if (machines.length && s.remote && s.machine !== lastMachine) {
+      const m = machines.find(x => x.id === s.machine);
+      head(m?.name || s.machineName, `${m?.remote?.name || ''} · ${PERM_TXT[s.perm] || ''}`, 'ok');
+      shownMachines.add(s.machine);
+    }
+    lastMachine = s.remote ? s.machine : null;
     const li = document.createElement('li');
     const st = stateOf(s);
     const paneIdx = panes.indexOf(s.name);
@@ -121,32 +178,55 @@ function render() {
     ].join(' ');
     li.title = `${s.cwd}\nComando: ${s.command}\nCreada hace ${ago(s.created)}`;
     li.innerHTML = `<span class="dot ${st}"></span><span class="name"></span><span class="key">${i < 9 ? 'Alt+' + (i + 1) : ''}</span><span class="sub"></span>`;
-    li.querySelector('.name').textContent = s.name;
+    li.querySelector('.name').textContent = label(s);
     li.querySelector('.sub').textContent = describe(s);
+    if (s.watchers) li.querySelector('.name').insertAdjacentHTML('beforeend', ` <span class="watch-mark" title="${(managedBy?.name || 'El Owner').replace(/"/g, '&quot;')} está viendo esta sesión">👁</span>`);
+    if (s.remote) li.classList.add('remote');
     if (s.saved) li.querySelector('.name').insertAdjacentHTML('beforeend', ' <span class="saved-mark" title="Guardada en el catálogo">★</span>');
     li.onclick = () => { if (view !== 'terms') setView('terms'); select(s.name); if (phone.matches) setSidebar(true); };
     ul.appendChild(li);
   });
+  // máquinas sin sesiones a la vista: desconectadas, pausadas o sin nada compartido
+  for (const m of machines) {
+    if (shownMachines.has(m.id)) continue;
+    const why = m.status === 'error' ? `desconectada: ${m.error}` : m.status === 'paused' ? 'pausada' : m.status === 'ok' ? 'sin sesiones compartidas abiertas' : 'conectando…';
+    head(m.name, why, m.status === 'error' ? 'bad' : 'idle');
+  }
 
   // cabeceras de los paneles
   paneEls.forEach((p, i) => {
     const s = sessions.find(x => x.name === panes[i]);
     p.root.classList.toggle('focused', i === focused);
     p.root.classList.toggle('vacant', !s);
-    p.name.textContent = s ? s.name : 'vacío';
-    p.cwd.textContent = s ? prettyPath(s.cwd) : '';
+    p.name.textContent = s ? label(s) : 'vacío';
+    p.cwd.textContent = s ? (s.remote ? `${s.machineName} · ` : '') + prettyPath(s.cwd) + (s.remote && s.perm === 'view' ? '  · 👁 solo ver' : '') : '';
+    p.root.classList.toggle('readonly', !!s && !can(s, 'control'));
     p.dot.className = 'dot ' + (s ? stateOf(s) : '');
     p.dot.title = s ? STATE_LABEL[stateOf(s)] || s.command : '';
     if (!s) renderPicker(p, i);
   });
 
   const s = sessions.find(x => x.name === current);
-  $('#cur-name').textContent = s ? s.name : '—';
-  $('#cur-cwd').textContent = s ? prettyPath(s.cwd) : '';
-  for (const b of ['#btn-upload', '#btn-diff', '#btn-copy', '#btn-rename', '#btn-kill']) $(b).disabled = !s;
+  // título: ruta del proyecto + id de la sesión de Claude (el nombre ya está en el panel lateral)
+  $('#cur-name').textContent = s ? (s.remote ? `${s.machineName}: ` : '') + prettyPath(s.cwd) : '—';
+  $('#cur-name').title = s ? `${label(s)} · ${s.cwd}${s.remote ? ` · en ${s.machineName} (${PERM_TXT[s.perm]})` : ''}` : '';
+  $('#cur-cwd').textContent = s?.uuid || '';
+  $('#cur-cwd').title = s?.uuid ? 'ID de la sesión de Claude' : '';
+  for (const b of ['#btn-dictate', '#btn-upload', '#btn-diff', '#btn-copy', '#btn-rename', '#btn-kill']) $(b).disabled = !s;
+  // P-07: según el permiso en la máquina dueña; adjuntar y cambios todavía no van a otra máquina
+  if (s?.remote) {
+    $('#btn-dictate').disabled = !can(s, 'control');
+    $('#btn-upload').disabled = $('#btn-diff').disabled = true;
+    $('#btn-rename').disabled = $('#btn-kill').disabled = !can(s, 'admin');
+  }
+  // terminal de solo lectura cuando el permiso es "ver"
+  for (const t of terms.values()) {
+    const ss = sessions.find(x => x.name === t.name);
+    if (ss) t.term.options.disableStdin = !can(ss, 'control');
+  }
   tools.updateQuickbar();
   const sv = $('#btn-save-live');
-  sv.disabled = !s || (!s.uuid && !s.saved);
+  sv.disabled = !s || !!s.remote || (!s.uuid && !s.saved);
   sv.innerHTML = `★<span class="lbl"> ${s?.saved ? 'Ficha' : 'Guardar'}</span>`;
   sv.title = s?.saved ? `Ver la ficha de «${s.saved.name}»`
     : s?.uuid ? 'Guardar esta sesión en el catálogo (con su ID de conversación)'
@@ -172,7 +252,7 @@ function renderPicker(p, i) {
   for (const s of free) {
     const b = document.createElement('button');
     b.innerHTML = `<span class="dot ${stateOf(s)}"></span>`;
-    b.append(s.name);
+    b.append(label(s) + (s.remote ? ` · ${s.machineName}` : ''));
     b.onclick = e => { e.stopPropagation(); assign(i, s.name); };
     p.picker.appendChild(b);
   }
@@ -542,6 +622,7 @@ function handleShortcut(e) {
     if (e.code === 'KeyK') { e.preventDefault(); tools.toggleQuickbar(); return true; }
     return false;
   }
+  if (e.code === 'KeyM') { e.preventDefault(); dictate.toggle(); return true; }
   if (e.code === 'KeyN') { e.preventDefault(); openNew(); return true; }
   if (e.code === 'KeyS') { e.preventDefault(); toggleSidebar(); return true; }
   if (e.code === 'KeyZ') { e.preventDefault(); toggleZoom(); return true; }
@@ -603,6 +684,11 @@ function openNew() {
   const dirs = [...new Set([...recentDirs, ...sessions.map(s => prettyPath(s.cwd))])].slice(0, 15);
   $('#recent-dirs').innerHTML = dirs.map(d => `<option value="${d.replace(/"/g, '&quot;')}">`).join('');
   f.cwd.value = dirs[0] || '~';
+  // P-07: también se puede crear en una máquina administrada con permiso "administrar"
+  const adm = machines.filter(m => m.status === 'ok' && m.perm === 'admin');
+  $('#new-machine-row').hidden = !adm.length;
+  f.machine.innerHTML = `<option value="">${host || 'Esta máquina'}</option>` +
+    adm.map(m => `<option value="${m.id}">${m.name.replace(/</g, '&lt;')}${m.folders ? ' — en ' + m.folders.join(', ').replace(/</g, '&lt;') : ''}</option>`).join('');
   $('#dlg-new').showModal();
   f.name.focus();
 }
@@ -614,7 +700,7 @@ $('#form-new').addEventListener('submit', async e => {
   if (e.submitter?.value !== 'ok') return;
   e.preventDefault();
   const f = e.target;
-  const body = { name: f.name.value.trim(), cwd: f.cwd.value.trim(), command: f.command.value };
+  const body = { name: f.name.value.trim(), cwd: f.cwd.value.trim(), command: f.command.value, machine: f.machine.value || undefined };
   const r = await fetch('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const data = await r.json();
   if (!r.ok) { $('#new-error').textContent = data.error; return; }
@@ -628,7 +714,8 @@ $('#form-new').addEventListener('submit', async e => {
   await refresh();
   // va al panel enfocado si está vacío, si no al primer panel vacío, si no reemplaza el enfocado
   const firstFree = panes.indexOf(null);
-  assign(panes[focused] == null ? focused : firstFree >= 0 ? firstFree : focused, body.name);
+  const full = body.machine ? `${body.machine}:${body.name}` : body.name;
+  assign(panes[focused] == null ? focused : firstFree >= 0 ? firstFree : focused, full);
 });
 
 $('#btn-kill').onclick = async () => {
@@ -778,6 +865,7 @@ $('#grid').addEventListener('drop', e => {
 window.addEventListener('beforeunload', e => { if (!leaving && terms.size) e.preventDefault(); });
 
 tools.init({
+  refresh: () => refresh(),
   current: () => current,
   currentSession: () => sessions.find(s => s.name === current),
   host: () => host,
@@ -789,8 +877,22 @@ tools.init({
   refit: () => requestAnimationFrame(() => { paneEls.forEach((_, i) => fitPane(i)); placeSplitters(); }),
 });
 
+dictate.init({
+  current: () => current,
+  toast: (m, err, ms) => toast(m, err, ms),
+  focusTerm: name => terms.get(name)?.term.focus(),
+  // como al pegar: queda escrito en el mensaje de Claude, sin Enter
+  paste: async (name, text) => {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(name)}/paste`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+  },
+});
+
 launcher.init({
   sessions: () => sessions,
+  label: s => label(s) + (s.remote ? ` · ${s.machineName}` : ''),
   current: () => current,
   describe, stateOf,
   pretty: prettyPath,
@@ -833,9 +935,14 @@ if (fromHash.startsWith('saved')) {
 } else if (fromHash && sessions.some(s => s.name === fromHash)) select(fromHash);
 else focusPane(focused);
 saved.load();
-window.addEventListener('hashchange', () => {
-  const h = decodeURIComponent(location.hash.slice(1));
+function openHash(h) {
   if (h.startsWith('saved')) { setView('saved'); const n = h.split('=')[1]; if (n) saved.show(n); }
+  else if (h && sessions.some(s => s.name === h)) { setView('terms'); select(h); }
+}
+window.addEventListener('hashchange', () => openHash(decodeURIComponent(location.hash.slice(1))));
+// se tocó un aviso push con HermesWeb ya abierta (lo manda sw.js)
+navigator.serviceWorker?.addEventListener('message', e => {
+  if (e.data?.type === 'open') refresh().then(() => openHash(decodeURIComponent((e.data.hash || '').slice(1))));
 });
 setInterval(refresh, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

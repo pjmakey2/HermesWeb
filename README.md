@@ -6,6 +6,8 @@ Cada sesión es una terminal real (pty + xterm.js) respaldada por **tmux**, así
 - las sesiones siguen vivas aunque cierres el navegador o reinicies el servidor web,
 - puedes abrir la misma sesión desde el navegador **y** desde una terminal a la vez.
 
+Registro de funcionalidades por versión y propuestas: [docs/FUNCIONALIDADES.md](docs/FUNCIONALIDADES.md).
+
 ## Uso
 
 ### Con Docker (recomendado)
@@ -89,11 +91,26 @@ El CLI se autentica con `~/.config/hermesweb/api-token` (se crea al arrancar el 
 Datos en `~/.local/share/hermesweb/hermes.db` (SQLite). Importar desde ManagWorkDashboard
 (solo lee su base; se puede repetir, no duplica): `npm run import-mwd`.
 
-### Imágenes
-Botón **🖼 Imágenes** (varias a la vez), `Ctrl+V` con una imagen en el portapapeles
+### Adjuntar archivos
+Botón **📎 Adjuntar** (varios a la vez), `Ctrl+V` con una imagen o archivos en el portapapeles
 (p. ej. captura con `Win+Shift+S`) o arrastrar archivos sobre la terminal. Se guardan en
-`~/.cache/hermesweb/uploads/<sesión>/` y sus rutas se pegan en Claude, que las adjunta como
-`[Image #N]`; luego escribes tu mensaje y Enter. PNG, JPG, GIF o WebP, máx 20 MB c/u.
+`~/.cache/hermesweb/uploads/<sesión>/` y sus rutas quedan escritas en el mensaje para Claude, sin
+enviar: las imágenes las adjunta como `[Image #N]`; del resto ve la ruta y le dices qué hacer
+("resume este PDF", "transcribe el audio"…). Imágenes, PDF, Word/Excel/PowerPoint, texto, audio
+(mp3, ogg, opus, wav, m4a…), video y comprimidos; máx 100 MB c/u (`HERMES_MAX_UPLOAD_MB`).
+
+### Login de Claude por vencer
+Cuando faltan 3 días o menos para que venza el login de Claude Code en la máquina, aparece un cartel
+arriba y llega un aviso al celular (una vez por día): ejecuta `/login` en cualquier sesión. La
+fecha también se ve en ⚙ Ajustes. HermesWeb solo lee la fecha de `~/.claude/.credentials.json`.
+
+### Dictado por voz (`🎤` o `Alt+M`)
+Toca 🎤, habla, y vuelve a tocarlo (o `Alt+M`); `Esc` descarta. El audio se transcribe **en esta
+máquina** con faster-whisper (no sale a servicios externos) y el texto queda en el mensaje de
+Claude, sin enviar, para que lo revises y des Enter. El micrófono necesita HTTPS (o localhost).
+La imagen Docker ya lo trae; el modelo (~460 MB) se descarga la primera vez en
+`~/.cache/hermesweb/models`. Sin Docker: un venv con `pip install -r lib/whisper-requirements.txt`
+y `HERMES_WHISPER_PYTHON=<venv>/bin/python`.
 
 ### Paneles (ver varias sesiones a la vez)
 Los botones de distribución (arriba a la derecha) reparten la pantalla: una sesión, dos apiladas,
@@ -127,8 +144,14 @@ abierta muestra también su costo en la barra lateral.
 
 ### Avisos al celular
 Cuando una sesión **termina** de trabajar (tras ≥20 s) o **pide permiso**, y ninguna pestaña de
-HermesWeb la está mostrando hace más de un minuto, el servidor manda un aviso. Configurar en
-`~/.config/hermesweb/deploy.env` y volver a desplegar:
+HermesWeb la está mostrando hace más de un minuto, el servidor manda un aviso.
+
+**Push (recomendado, sin configurar nada):** en cada equipo donde los quieras (teléfono, laptop),
+**⚙ Ajustes → Avisos → 🔔 Activar avisos en este equipo**. Llegan aunque HermesWeb esté cerrada;
+tocar el aviso abre esa sesión. Necesita HTTPS (o localhost). Las suscripciones y las claves
+quedan en `~/.config/hermesweb/push.json`.
+
+**ntfy o Telegram (opcional):** en `~/.config/hermesweb/deploy.env` y volver a desplegar:
 
 ```bash
 HERMES_NTFY_URL=https://ntfy.sh/<un-tópico-largo-y-secreto>   # app ntfy en el celular, suscrita a ese tópico
@@ -141,9 +164,25 @@ HERMES_PUBLIC_URL=https://<máquina>.<tailnet>.ts.net          # para que el avi
 En **⚙ Ajustes → Enviar prueba** se comprueba. El tópico de ntfy.sh es público para quien lo
 conozca: usa un nombre largo y aleatorio (o tu propio servidor ntfy con `HERMES_NTFY_TOKEN`).
 
-### Varias máquinas
-Con `HERMES_PEERS="hp=https://hp.<tailnet>.ts.net,laptop=https://laptop.<tailnet>.ts.net"` aparecen
-enlaces a las otras máquinas bajo el nombre de esta. Cada una sigue siendo independiente.
+### Varias máquinas: máquinas administradas
+Un HermesWeb (el del **Owner**) puede mostrar y manejar las sesiones **compartidas** de otras
+máquinas: tu laptop o, a futuro, las de los desarrolladores. Diseño completo:
+[docs/P-07-maquinas-administradas.md](docs/P-07-maquinas-administradas.md).
+
+1. En la otra máquina, con su `HERMES_PUBLIC_URL` (https por Tailscale) en `deploy.env`:
+   `scripts/deploy.sh --managed` → muestra su dirección y una clave `HMK-…` (un solo uso, 7 días).
+2. En el tuyo: **⚙ Ajustes → Máquinas → + Agregar máquina**: dirección + clave → *Probar conexión* →
+   permiso (**ver** / **controlar** / **administrar**), qué sesiones se comparten (todas o por
+   carpetas) y si quieres sus avisos.
+3. Sus sesiones aparecen en tu barra lateral bajo el nombre de la máquina.
+
+El permiso y el filtro los aplica la máquina administrada: lo no compartido nunca sale de ella. Allí
+se ve el cartel `🛡 Máquina administrada por …`, un `👁` en la sesión que estás mirando, y queda un
+registro de accesos (también visible desde *Editar → Registro de accesos*). Para dejar de compartir
+desde esa máquina: `scripts/deploy.sh --managed-release`. Todavía no van a otra máquina: adjuntar,
+cambios (git), guardar y uso/costo (etapas 2 y 3).
+
+Con `HERMES_PEERS="hp=https://hp.<tailnet>.ts.net"` siguen apareciendo, además, enlaces simples a otras máquinas.
 
 ### Respaldos
 La base de sesiones guardadas se respalda sola una vez al día en `~/.local/share/hermesweb/backups/`
@@ -158,6 +197,7 @@ En la web: botón **⌨ Atajos** (abajo a la izquierda), `Alt+H`, o `?` fuera de
 | `Alt+1…9` | mostrar esa sesión en el panel enfocado |
 | `Alt+N` | nueva sesión (en «Guardadas»: nueva sesión guardada) |
 | `Alt+G` | alternar Terminales / Guardadas |
+| `Alt+M` | dictar por voz (otra vez termina, `Esc` descarta) |
 | `Alt+S` | contraer / mostrar la barra lateral |
 | `Alt+Shift+1…5` | distribución: una · dos apiladas · dos lado a lado · tres (2 arriba + 1 abajo) · 2×2 |
 | `Alt+Shift+flechas` | mover el foco al panel de al lado |
@@ -190,9 +230,17 @@ Hay notificaciones del navegador cuando una sesión termina de trabajar o pide p
 | `HERMES_TMUX_SOCKET` | `~/.local/state/hermesweb/tmux.sock` | Ruta del socket tmux (compartido entre host y contenedor) |
 | `HERMES_HOST_LABEL` | hostname | Nombre de la máquina que muestra el panel |
 | `HERMES_DATA_DIR` | `~/.local/share/hermesweb` | Base de datos de sesiones guardadas |
-| `HERMES_UPLOAD_DIR` | `~/.cache/hermesweb/uploads` | Dónde se guardan las imágenes subidas |
+| `HERMES_UPLOAD_DIR` | `~/.cache/hermesweb/uploads` | Dónde se guardan los archivos adjuntos |
+| `HERMES_MAX_UPLOAD_MB` | `100` | Tamaño máximo de cada adjunto |
+| `HERMES_UPLOAD_DAYS` | `30` | Los adjuntos más viejos se borran solos (`0` = nunca) |
+| `HERMES_LOGIN_WARN_DAYS` | `3` | Avisar cuando falten estos días para que venza el login de Claude Code |
+| `HERMES_DICTATE` | `1` | `0` desactiva el dictado por voz |
+| `HERMES_WHISPER_MODEL` | `small` | Modelo del dictado: `tiny`, `base`, `small`, `medium`, `large-v3-turbo`… |
+| `HERMES_WHISPER_LANG` | `es` | Idioma del dictado (vacío = detectarlo) |
+| `HERMES_WHISPER_PYTHON` | `/opt/whisper/bin/python` | Python con faster-whisper (sin Docker) |
 | `HERMES_PUBLIC_URL` | — | URL con la que entras (la abren los avisos al celular) |
-| `HERMES_PEERS` | — | Otras máquinas: `nombre=url,nombre=url` |
+| `HERMES_PEERS` | — | Enlaces a otras máquinas: `nombre=url,nombre=url` |
+| `HERMES_OWNER_NAME` | `usuario (máquina)` | Cómo te ven las máquinas que administras |
 | `HERMES_NTFY_URL`, `HERMES_NTFY_TOKEN` | — | Avisos por ntfy |
 | `HERMES_TELEGRAM_TOKEN`, `HERMES_TELEGRAM_CHAT` | — | Avisos por Telegram |
 | `HERMES_BACKUP_KEEP` | `14` | Respaldos diarios que se conservan |

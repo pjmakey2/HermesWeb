@@ -4,6 +4,8 @@
 #   scripts/deploy.sh               último release
 #   scripts/deploy.sh v0.2.0        un release concreto (también sirve para volver atrás)
 #   scripts/deploy.sh --status      versión desplegada y estado
+#   scripts/deploy.sh [vX.Y.Z] --managed   además, prepara la máquina para que la adopte un Owner (P-07)
+#   scripts/deploy.sh --managed-status | --managed-release
 #   scripts/deploy.sh --if-newer    solo si hay un release más nuevo que el desplegado (para el timer)
 #   scripts/deploy.sh --install-autodeploy [min]   timer que corre --if-newer cada N minutos (def. 10)
 #   scripts/deploy.sh --remove-autodeploy
@@ -27,6 +29,15 @@ SOCK="$HOME/.local/state/hermesweb/tmux.sock"
 [[ -f "$CFG/deploy.env" ]] && { set -a; source "$CFG/deploy.env"; set +a; }
 export HERMES_PORT="${HERMES_PORT:-7681}" HERMES_UID="$(id -u)" HERMES_GID="$(id -g)"
 export HERMES_TZ="${HERMES_TZ:-$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)}"
+
+# --- P-07: máquina administrada (docs/P-07-maquinas-administradas.md) ---
+MANAGED=0
+args=()
+for a in "$@"; do [[ "$a" == --managed ]] && MANAGED=1 || args+=("$a"); done
+set -- "${args[@]+"${args[@]}"}"
+if [[ "${1:-}" == "--managed-status" || "${1:-}" == "--managed-release" ]]; then
+  exec docker exec hermesweb node scripts/managed.js "${1#--managed-}"
+fi
 
 if [[ "${1:-}" == "--status" ]]; then
   docker inspect hermesweb --format 'Contenedor: {{.State.Status}}  imagen {{.Config.Image}}  desde {{.State.StartedAt}}' 2>/dev/null || echo "Contenedor: no existe"
@@ -144,3 +155,7 @@ docker image ls hermesweb --format '{{.Tag}}' | grep '^v' | sort -rV | tail -n +
   while read -r t; do docker rmi -f "hermesweb:$t" >/dev/null 2>&1 || true; done
 
 say "HermesWeb $ver desplegado → http://${HERMES_BIND:-127.0.0.1}:$HERMES_PORT"
+if (( MANAGED )); then
+  [[ -n "${HERMES_PUBLIC_URL:-}" ]] || say "aviso: falta HERMES_PUBLIC_URL en $CFG/deploy.env (la dirección https que usará el Owner)"
+  docker exec hermesweb node scripts/managed.js enroll
+fi
