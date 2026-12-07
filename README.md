@@ -99,7 +99,7 @@ enviar: las imágenes las adjunta como `[Image #N]`; del resto ve la ruta y le d
 ("resume este PDF", "transcribe el audio"…). Imágenes, PDF, Word/Excel/PowerPoint, texto, audio
 (mp3, ogg, opus, wav, m4a…), video y comprimidos; máx 100 MB c/u (`HERMES_MAX_UPLOAD_MB`).
 
-### Buscar en el historial (`Alt+F` o 🔍)
+### Buscar en el historial (`Alt+Shift+H` o 🔍)
 "¿En qué sesión hice…?": busca en todas las conversaciones de Claude de esta máquina (y de las
 administradas): lo que escribiste, lo que respondió, los comandos que corrió y los archivos que
 tocó. Palabras sueltas (deben aparecer todas) o una "frase exacta"; sin importar acentos ni
@@ -218,7 +218,7 @@ En la web: botón **⌨ Atajos** (abajo a la izquierda), `Alt+H`, o `?` fuera de
 | `Alt+1…9` | mostrar esa sesión en el panel enfocado |
 | `Alt+N` | nueva sesión (en «Guardadas»: nueva sesión guardada) |
 | `Alt+G` | alternar Terminales / Guardadas |
-| `Alt+F` | buscar en el historial de todas las conversaciones |
+| `Alt+Shift+H` | buscar en el historial de todas las conversaciones |
 | `Alt+M` | dictar por voz (otra vez termina, `Esc` descarta) |
 | `Alt+S` | contraer / mostrar la barra lateral |
 | `Alt+Shift+1…5` | distribución: una · dos apiladas · dos lado a lado · tres (2 arriba + 1 abajo) · 2×2 |

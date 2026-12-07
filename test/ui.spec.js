@@ -103,6 +103,18 @@ test('ayuda de atajos incluye lo nuevo', async ({ page }) => {
   await expect(page.locator('#dlg-keys')).toContainText('Arrastrar el borde');
 });
 
+test('Alt+Shift+H abre la búsqueda; Alt+F queda para la terminal', async ({ page }) => {
+  await page.locator('#grid .pane').nth(0).click();
+  await page.keyboard.press('Alt+F');
+  await expect(page.locator('#dlg-search')).not.toBeVisible();
+  await page.keyboard.press('Alt+Shift+H');
+  await expect(page.locator('#dlg-search')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Alt+H');
+  await expect(page.locator('#dlg-keys')).toBeVisible();
+  await expect(page.locator('#dlg-search')).not.toBeVisible();
+});
+
 test('los atajos que alternan funcionan desde dentro de la terminal (una sola vez)', async ({ page }) => {
   await page.locator('#grid .pane').nth(0).click();
   await page.keyboard.press('Alt+Z');

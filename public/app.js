@@ -609,7 +609,7 @@ function globalShortcut(e) {
 }
 
 function handleShortcut(e) {
-  if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH') { e.preventDefault(); openKeys(); return true; }
+  if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH') { e.preventDefault(); openKeys(); return true; }
   // "?" abre la ayuda si no se está escribiendo (en una terminal "?" va a la terminal)
   if (e.key === '?' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest?.('.xterm')
       && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.querySelector('dialog[open]')) {
@@ -632,11 +632,12 @@ function handleShortcut(e) {
     if (m) { e.preventDefault(); setLayout(LAYOUT_KEYS[m[1] - 1]); return true; }
     if (e.code === 'KeyD') { e.preventDefault(); tools.openDiff(); return true; }
     if (e.code === 'KeyF') { e.preventDefault(); tools.toggleFullscreen(); return true; }
+    // buscar en el historial: Alt+Shift+H (Alt+F queda para la terminal: avanzar una palabra)
+    if (e.code === 'KeyH') { e.preventDefault(); searchUi.open(); return true; }
     if (e.code === 'KeyK') { e.preventDefault(); tools.toggleQuickbar(); return true; }
     return false;
   }
   if (e.code === 'KeyM') { e.preventDefault(); dictate.toggle(); return true; }
-  if (e.code === 'KeyF') { e.preventDefault(); searchUi.open(); return true; }
   if (e.code === 'KeyN') { e.preventDefault(); openNew(); return true; }
   if (e.code === 'KeyS') { e.preventDefault(); toggleSidebar(); return true; }
   if (e.code === 'KeyZ') { e.preventDefault(); toggleZoom(); return true; }

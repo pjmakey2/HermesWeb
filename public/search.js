@@ -1,4 +1,4 @@
-// P-08 · Buscar en el historial de todas las conversaciones (Alt+F o 🔍).
+// P-08 · Buscar en el historial de todas las conversaciones (Alt+Shift+H o 🔍).
 // "¿En qué sesión hice X?": busca en lo que escribiste, lo que respondió Claude, los comandos y los
 // archivos, en esta máquina y en las administradas. Desde un resultado: ir, abrir o retomar.
 const $ = s => document.querySelector(s);
