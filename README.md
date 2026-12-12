@@ -227,6 +227,7 @@ En la web: botón **⌨ Atajos** (abajo a la izquierda), `Alt+H`, o `?` fuera de
 | `Alt+Shift+D` | cambios (git) de la sesión |
 | `Alt+Shift+K` | barra de teclas para Claude |
 | `Alt+Shift+F` | pantalla completa (los atajos del navegador van a la terminal) |
+| Dedo sobre la terminal, o la barra de la derecha (teléfono) | scroll por el historial; un toque en la barra mueve una pantalla, ⤓ vuelve al final |
 | Rueda del mouse | scroll por el historial (modo copia de tmux; `q` para salir) |
 | `Shift+arrastrar`, `Ctrl+Shift+C` | seleccionar y copiar texto |
 

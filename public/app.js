@@ -890,6 +890,11 @@ tools.init({
   // envía bytes a la sesión como si se tipearan en su terminal
   send: (name, data) => { const t = terms.get(name); if (t?.ws?.readyState === 1) t.ws.send(enc.encode(data)); },
   focusTerm: () => terms.get(current)?.term.focus(),
+  // terminal de un elemento .term, con el alto de su renglón en px (scroll táctil)
+  termOf: el => {
+    const t = [...terms.values()].find(x => x.el === el);
+    return t && { name: t.name, cell: (el.querySelector('.xterm-screen')?.clientHeight || 0) / t.term.rows || 16 };
+  },
   refit: () => requestAnimationFrame(() => { paneEls.forEach((_, i) => fitPane(i)); placeSplitters(); }),
 });
 

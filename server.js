@@ -428,9 +428,10 @@ app.get('/api/sessions/:name/diff', async (req, res) => {
 // ---------- historial de tmux (barra de scroll del teléfono) ----------
 // La terminal web no tiene historial propio: lo guarda tmux. La barra mueve el modo copia de tmux.
 async function scrollState(t) {
-  const { stdout } = await tmux('display-message', '-p', '-t', t, '#{pane_in_mode}|#{scroll_position}|#{history_size}|#{pane_height}');
-  const [mode, pos, size, height] = stdout.trim().split('|');
-  return { mode: mode === '1', pos: Number(pos) || 0, size: Number(size) || 0, height: Number(height) || 0 };
+  const { stdout } = await tmux('display-message', '-p', '-t', t, '#{pane_in_mode}|#{scroll_position}|#{history_size}|#{pane_height}|#{||:#{alternate_on},#{mouse_any_flag}}');
+  const [mode, pos, size, height, app] = stdout.trim().split('|');
+  return { mode: mode === '1', pos: Number(pos) || 0, size: Number(size) || 0, height: Number(height) || 0,
+    app: mode !== '1' && app === '1' };   // app: el programa maneja su propio scroll (recibe la rueda)
 }
 app.get('/api/sessions/:name/scroll', async (req, res) => {
   if (!validName(req.params.name)) return res.status(400).json({ error: 'Nombre inválido' });

@@ -26,7 +26,7 @@ Estados: ✅ liberada · 🚧 hecha, sin liberar · 📋 propuesta · ❌ descar
 | F-10 | Respaldos diarios de la base de sesiones guardadas | v0.2.0 | 2026-11-23 | ✅ | `lib/backup.js` |
 | F-11 | Vista para teléfono: panel lateral superpuesto, barra con íconos, una terminal | v0.2.1 | 2026-11-25 | ✅ | `public/style.css` |
 | F-12 | Botón **↵ Salto**: salto de línea en el mensaje desde el teléfono | v0.2.2 | 2026-11-25 | ✅ | `public/tools.js` |
-| F-13 | Barra de scroll del historial de tmux en el teléfono | v0.2.3 | 2026-11-25 | ✅ | `public/tools.js`, `server.js` |
+| F-13 | Scroll del historial de tmux en el teléfono: arrastrando el dedo sobre la terminal (con inercia) o con la barra (despacio = fino, rápido = más lejos; un toque = una pantalla) | v0.2.3 | 2026-11-25 | ✅ | `public/mscroll.js`, `server.js` |
 | F-14 | Lanzador estilo rofi: `Alt+J` terminales abiertas, `Alt+Shift+J` guardadas | v0.3.0 | 2026-11-26 | ✅ | `public/launcher.js` |
 | F-15 | Fuente de la terminal, zoom (`Alt+=`/`-`/`0`, Ctrl+rueda) y tamaño por defecto por equipo | v0.4.0 | 2026-11-30 | ✅ | `public/termfont.js` |
 | F-16 | Adjuntar archivos (PDF, Word, Excel, audio, video, zip…): la ruta queda en el mensaje para Claude | v0.5.0 | 2026-12-04 | ✅ | `server.js`, `public/app.js` |

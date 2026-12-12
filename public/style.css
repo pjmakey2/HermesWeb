@@ -117,7 +117,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #grid.l-single .pane .p-close, #grid.zoomed .p-close { display: none; }
 
 .pane-body { flex: 1; position: relative; min-height: 0; overflow: hidden; }
-.term { position: absolute; inset: 0; padding: 4px 0 0 6px; }
+.term { position: absolute; inset: 0; padding: 4px 0 0 6px; touch-action: pan-x pinch-zoom; }
 .picker {
   position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
   gap: 6px; color: var(--muted); font-size: 13px; padding: 16px; overflow: auto;

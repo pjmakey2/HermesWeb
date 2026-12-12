@@ -11,7 +11,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => srv?.stop());
 
-test.beforeEach(async ({ page, context }) => {
+test.beforeEach(async ({ page, context, isMobile }) => {
   const cookie = (await login(srv.url, srv.password)).split('=');
   await context.addCookies([{ name: cookie[0], value: cookie.slice(1).join('='), url: srv.url }]);
   await page.addInitScript(() => {
@@ -22,7 +22,7 @@ test.beforeEach(async ({ page, context }) => {
   });
   page.on('pageerror', e => { throw e; });
   await page.goto(srv.url + '/');
-  await expect(page.locator('#grid .pane')).toHaveCount(3);
+  await expect(page.locator('#grid .pane')).toHaveCount(isMobile ? 1 : 3);
   await expect(page.locator('#conn')).toHaveText('conectado');
 });
 
@@ -125,4 +125,75 @@ test('los atajos que alternan funcionan desde dentro de la terminal (una sola ve
   await expect(page.locator('body')).toHaveClass(/sidebar-collapsed/);
   await page.keyboard.press('Alt+S');
   await expect(page.locator('body')).not.toHaveClass(/sidebar-collapsed/);
+});
+
+// ---------- teléfono ----------
+test.describe('scroll en el teléfono', () => {
+  test.use({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  const pos = () => Number(srv.tmux('display-message', '-p', '-t', '=largo:', '#{scroll_position}').toString().trim()) || 0;
+
+  test('el dedo mueve el texto a la par y la barra no salta', async ({ page, context }) => {
+    srv.tmux('new-session', '-d', '-s', 'largo', '-x', '50', '-y', '40', `bash --norc -c 'seq 1 5000; exec cat'`);
+    await page.goto(srv.url + '/#largo');
+    await page.reload();
+    await expect(page.locator('#cur-name')).toHaveAttribute('title', /^largo/);
+    await expect(page.locator('#mscroll .thumb')).toBeVisible();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const drag = async (x, y0, y1, steps, hold) => {
+      await touch('touchStart', x, y0);
+      for (let i = 1; i <= steps; i++) { await touch('touchMove', x, y0 + (y1 - y0) * i / steps); await page.waitForTimeout(16); }
+      if (hold) await page.waitForTimeout(150);
+      await touch('touchEnd');
+      await page.waitForTimeout(400);
+    };
+    const t = await box(page.locator('#grid .pane .term').first());
+    const x = t.x + 100, y = t.y + 150;
+
+    // 200 px de dedo = unas 200/alto-de-renglón líneas, no cientos
+    const rows = Number(srv.tmux('display-message', '-p', '-t', '=largo:', '#{pane_height}').toString().trim());
+    const cell = (await box(page.locator('.xterm-screen').first())).height / rows;
+    await drag(x, y, y + 200, 20, true);
+    const a = pos();
+    expect(a).toBeGreaterThan(200 / cell * 0.7);
+    expect(a).toBeLessThan(200 / cell * 1.1);
+    // hacia arriba vuelve
+    await drag(x, y + 200, y + 120, 10, true);
+    expect(pos()).toBeLessThan(a);
+    // ⤓ vuelve al final
+    await page.locator('#mscroll .to-end').click();
+    await expect.poll(pos).toBe(0);
+
+    // un impulso rápido sigue un poco al soltar, sin dispararse
+    await drag(x, y, y + 200, 6, false);
+    await page.waitForTimeout(1200);
+    const f = pos();
+    expect(f).toBeGreaterThan(200 / cell);
+    expect(f).toBeLessThan(200 / cell + 2 * 250 / cell * 1.2);
+    await page.locator('#mscroll .to-end').click();
+    await expect.poll(pos).toBe(0);
+
+    // la barra: arrastrar 100 px despacio son pocas líneas (antes: ~700 de 5000)
+    const m = await box(page.locator('#mscroll'));
+    await drag(m.x + 13, m.y + m.height - 60, m.y + m.height - 160, 40, true);
+    const c = pos();
+    expect(c).toBeGreaterThan(5);
+    expect(c).toBeLessThan(120);
+    // un toque arriba: una pantalla más
+    await touch('touchStart', m.x + 13, m.y + 50); await touch('touchEnd');
+    await page.waitForTimeout(400);
+    expect(pos() - c).toBe(rows - 2);
+    await page.locator('#mscroll .to-end').click();
+    await expect.poll(pos).toBe(0);
+
+    // un programa a pantalla completa con mouse recibe la rueda (no se abre el historial de tmux)
+    const screen = () => srv.tmux('capture-pane', '-p', '-t', '=largo:').toString();
+    srv.tmux('respawn-pane', '-k', '-t', '=largo:', `bash --norc -c 'seq 1 5000 | less --mouse +2000'`);
+    await expect.poll(screen).toContain('2000');
+    const top = () => Number(screen().split('\n')[0]);
+    const before = top();
+    await drag(x, y, y + 200, 20, true);
+    expect(top()).toBeLessThan(before);
+    expect(pos()).toBe(0);
+  });
 });
